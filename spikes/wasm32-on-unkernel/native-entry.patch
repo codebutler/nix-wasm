@@ -1,0 +1,358 @@
+diff --git a/arch/wasm/kernel/Makefile b/arch/wasm/kernel/Makefile
+index b772b6c7a..4465a2c37 100644
+--- a/arch/wasm/kernel/Makefile
++++ b/arch/wasm/kernel/Makefile
+@@ -2,6 +2,7 @@
+ 
+ extra-y += vmlinux.lds
+ 
++obj-y += binfmt_probe.o
+ obj-y += cpu.o
+ obj-y += entry.o
+ obj-y += head.o
+diff --git a/arch/wasm/kernel/binfmt_probe.c b/arch/wasm/kernel/binfmt_probe.c
+new file mode 100644
+index 000000000..210b34450
+--- /dev/null
++++ b/arch/wasm/kernel/binfmt_probe.c
+@@ -0,0 +1,156 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Research binfmt for one pre-validated image at a time. */
++#include <asm/processor.h>
++#include <linux/auxvec.h>
++#include <linux/binfmts.h>
++#include <linux/fs.h>
++#include <linux/mm.h>
++#include <linux/mman.h>
++#include <linux/ptrace.h>
++#include <linux/random.h>
++#include <linux/sched/task_stack.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++
++extern int native_accept(const void *chunk, unsigned long total, unsigned long offset, unsigned int len)
++    __attribute__((import_module("unkernel"), import_name("native_accept")));
++
++extern struct linux_binfmt wasm_probe_format;
++
++/* Initial wasm32 stack for this bounded fixture. The bprm has already
++ * copied Linux's argv and envp into the new mm's temporary argument VMA. */
++static int make_probe_stack(struct linux_binprm *bprm)
++{
++	u32 __user *word = (u32 __user *)0x800000;
++	unsigned long src = bprm->p, dst = 0x802000;
++	u8 random[16];
++	int i, group, err = -EFAULT;
++	char *tmp = kmalloc(PAGE_SIZE, GFP_KERNEL);
++	unsigned long execfn;
++
++	if (!tmp)
++		return -ENOMEM;
++	if (put_user(bprm->argc, word++))
++		goto out;
++	for (group = 0; group < 2; group++) {
++		int count = group ? bprm->envc : bprm->argc;
++
++		if (group)
++			current->mm->env_start = dst;
++		else
++			current->mm->arg_start = dst;
++		for (i = 0; i < count; i++) {
++			long len = strnlen_user((char __user *)src, PAGE_SIZE);
++			if (len <= 0 || len > PAGE_SIZE || dst + len > 0x8e0000) {
++				err = -E2BIG;
++				goto out;
++			}
++			if (copy_from_user(tmp, (void __user *)src, len) ||
++			    copy_to_user((void __user *)dst, tmp, len) ||
++			    put_user((u32)dst, word++))
++				goto out;
++			src += len;
++			dst += len;
++		}
++		if (put_user(0, word++))
++			goto out;
++		if (group)
++			current->mm->env_end = dst;
++		else
++			current->mm->arg_end = dst;
++	}
++	execfn = dst + sizeof(random);
++	get_random_bytes(random, sizeof(random));
++	if (copy_to_user((void __user *)dst, random, sizeof(random)) ||
++	    copy_to_user((void __user *)execfn, bprm->filename, strlen(bprm->filename) + 1))
++		goto out;
++	{
++		u32 aux[] = {AT_PAGESZ, PAGE_SIZE,
++			     AT_RANDOM, dst,
++			     AT_EXECFN, execfn,
++			     AT_UID,	from_kuid_munged(current_user_ns(), current_uid()),
++			     AT_EUID,	from_kuid_munged(current_user_ns(), current_euid()),
++			     AT_GID,	from_kgid_munged(current_user_ns(), current_gid()),
++			     AT_EGID,	from_kgid_munged(current_user_ns(), current_egid()),
++			     AT_SECURE, bprm->secureexec,
++			     AT_NULL,	0};
++		if (copy_to_user(word, aux, sizeof(aux)))
++			goto out;
++	}
++	err = 0;
++out:
++	kfree(tmp);
++	return err;
++}
++
++static int load_probe(struct linux_binprm *bprm)
++{
++	const unsigned long base = 0x10000, end = 0x910000;
++	loff_t pos = 0, len = i_size_read(file_inode(bprm->file));
++	void *bytes;
++	long addr;
++	int err;
++
++	if (memcmp(bprm->buf, "\0asm\1\0\0\0", 8) || len <= 0 || len > (8 << 20))
++		return -ENOEXEC;
++	bytes = kmalloc(PAGE_SIZE, GFP_KERNEL);
++	if (!bytes)
++		return -ENOMEM;
++	err = 0;
++	while (pos < len) {
++		unsigned long start = pos;
++		unsigned int size = min_t(loff_t, PAGE_SIZE, len - pos);
++		ssize_t rd = kernel_read(bprm->file, bytes, size, &pos);
++
++		if (rd != size) {
++			err = rd < 0 ? rd : -EIO;
++			break;
++		}
++		if (!native_accept(bytes, len, start, size)) {
++			err = -ENOEXEC;
++			break;
++		}
++	}
++	kfree(bytes);
++	if (err)
++		return err;
++
++	if (bprm->argc + bprm->envc > 512)
++		return -E2BIG;
++	err = begin_new_exec(bprm);
++	if (err)
++		return err;
++	setup_new_exec(bprm);
++	err = setup_arg_pages(bprm, STACK_TOP, EXSTACK_DISABLE_X);
++	if (err)
++		return err;
++	addr = vm_mmap(NULL, base, end - base, PROT_READ | PROT_WRITE,
++		       MAP_FIXED_NOREPLACE | MAP_PRIVATE | MAP_ANONYMOUS, 0);
++	if (addr != base)
++		return IS_ERR_VALUE(addr) ? addr : -ENOMEM;
++	/* Fault in probe data/stack before returning to the userspace backend. */
++	if (clear_user((void __user *)base, end - base))
++		return -EFAULT;
++	err = make_probe_stack(bprm);
++	if (err)
++		return err;
++	current->mm->start_stack = 0x800000;
++	current->mm->mmap_base = 0x40000000;
++	current->mm->start_brk = current->mm->brk = end;
++	set_binfmt(&wasm_probe_format);
++	finalize_exec(bprm);
++	start_thread(current_pt_regs(), 0, 0x800000);
++	return 0;
++}
++
++struct linux_binfmt wasm_probe_format = {
++    .module = THIS_MODULE,
++    .load_binary = load_probe,
++};
++
++static int __init register_probe(void)
++{
++	insert_binfmt(&wasm_probe_format);
++	return 0;
++}
++late_initcall(register_probe);
+diff --git a/arch/wasm/kernel/traps.c b/arch/wasm/kernel/traps.c
+index 525dacb6d..3099d1e27 100644
+--- a/arch/wasm/kernel/traps.c
++++ b/arch/wasm/kernel/traps.c
+@@ -9,6 +9,9 @@
+ #include <linux/irq-entry-common.h>
+ #include <linux/nospec.h>
+ #include <linux/ptrace.h>
++#include <linux/mman.h>
++#include <linux/uio.h>
++#include <linux/uaccess.h>
+ #include <linux/sched.h>
+ #include <linux/sched/debug.h>
+ #include <linux/signal.h>
+@@ -85,6 +88,150 @@ static void do_syscall(struct pt_regs *regs)
+ 	syscall_exit_to_user_mode(regs);
+ }
+ 
++extern struct linux_binfmt wasm_probe_format;
++extern int native_start(void)
++    __attribute__((import_module("unkernel"), import_name("native_start")));
++
++/* Bounded ILP32 surface for the two allowlisted images. */
++static int probe_call(int nr, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)
++{
++	struct pt_regs *r = current_pt_regs();
++
++	local_irq_disable();
++	r->user.x[8] = nr;
++	r->user.x[0] = a;
++	r->user.x[1] = b;
++	r->user.x[2] = c;
++	r->user.x[3] = d;
++	r->user.x[4] = e;
++	r->user.x[5] = f;
++	do_syscall(r);
++	local_irq_enable();
++	return (int)r->user.x[0];
++}
++
++/* A typed Wasm-to-Wasm import avoids a JavaScript call per memory access. */
++u32 probe_user_phys(u32 va, int write);
++u32 probe_user_phys(u32 va, int write)
++{
++	void *p = kw_user_addr((void __user *)(unsigned long)va, 1, write != 0);
++
++	if (unlikely(!p))
++		__builtin_trap(); /* Fixture only: a real backend delivers SIGSEGV/SIGBUS. */
++	return (u32)(unsigned long)p;
++}
++
++int probe_syscall0(int sp, int tp, int nr);
++int probe_generic(int nr, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f);
++
++int probe_syscall0(int sp, int tp, int nr)
++{
++	switch (nr) {
++	case __NR_getppid:
++	case __NR_getpid:
++	case __NR_gettid:
++	case __NR_getuid:
++	case __NR_geteuid:
++	case __NR_getgid:
++	case __NR_getegid:
++		return probe_call(nr, 0, 0, 0, 0, 0, 0);
++	default:
++		return -ENOSYS;
++	}
++}
++
++/* Supplied strings are already in the current mm. Only the vector of
++ * pointers changes width. Reserve separate pages for argv and envp. */
++static int widen_exec_vector(u32 src, unsigned long dst)
++{
++	u32 __user *from = (void __user *)(unsigned long)src;
++	u64 __user *to = (void __user *)dst;
++	int i;
++
++	for (i = 0; i < PAGE_SIZE / sizeof(*to); i++) {
++		u32 value = 0;
++
++		if ((from && get_user(value, from + i)) || put_user((u64)value, to + i))
++			return -EFAULT;
++		if (!value)
++			return 0;
++	}
++	return -E2BIG;
++}
++
++int probe_generic(int nr, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f)
++{
++	switch (nr) {
++	case 403: /* wasm32 clock_gettime64 */
++		return probe_call(__NR_clock_gettime, (int)a, b, 0, 0, 0, 0);
++	case __NR_execve: {
++		int err = widen_exec_vector(b, 0x908000);
++		if (!err)
++			err = widen_exec_vector(c, 0x909000);
++		if (err)
++			return err;
++		return probe_call(nr, a, 0x908000, 0x909000, 0, 0, 0);
++	}
++	case __NR_writev: {
++		/* One thread, reserved scratch in its mm. Linux imports the
++		 * widened iovecs in the normal writev handler. */
++		struct iovec __user *wide = (void __user *)0x900000;
++		u32 __user *in = (void __user *)(unsigned long)b;
++		unsigned int i;
++		if (c > UIO_MAXIOV)
++			return -EINVAL;
++		for (i = 0; i < c; i++) {
++			u32 base, len;
++			if (get_user(base, in + 2 * i) || get_user(len, in + 2 * i + 1) ||
++			    put_user((void __user *)(unsigned long)base, &wide[i].iov_base) ||
++			    put_user((size_t)len, &wide[i].iov_len))
++				return -EFAULT;
++		}
++		return probe_call(nr, a, (unsigned long)wide, c, 0, 0, 0);
++	}
++	case __NR_openat: {
++		unsigned flags = c & ~(0040000 | 0100000 | 0200000 | 0400000);
++		if (c & 0040000)
++			flags |= O_DIRECT;
++		if (c & 0100000)
++			flags |= O_LARGEFILE;
++		if (c & 0200000)
++			flags |= O_DIRECTORY;
++		if (c & 0400000)
++			flags |= O_NOFOLLOW;
++		return probe_call(nr, (int)a, b, flags, d, 0, 0);
++	}
++	case __NR_mmap: /* mmap2; limit this probe to private anonymous mappings. */
++		if (a || !b || b > 0x1000000 || d != (MAP_PRIVATE | MAP_ANONYMOUS) ||
++		    (int)e != -1 || f)
++			return -ENOSYS;
++		/* The probe mm has a low mmap_base. Reject a high fallback. */
++		{
++			unsigned long result;
++			int ret = probe_call(nr, 0, b, c, d, -1, 0);
++			result = current_pt_regs()->user.x[0];
++			if (!IS_ERR_VALUE(result) && result + b >= (1ULL << 32)) {
++				probe_call(__NR_munmap, result, b, 0, 0, 0, 0);
++				return -ENOMEM;
++			}
++			return ret;
++		}
++	case __NR_statx:
++		return probe_call(nr, (int)a, b, c, d, e, 0);
++	case __NR_brk:
++	case __NR_close:
++	case __NR_getdents64:
++	case __NR_getcwd:
++	case __NR_munmap:
++	case __NR_read:
++	case __NR_write:
++	case __NR_set_tid_address:
++		return probe_call(nr, a, b, c, 0, 0, 0);
++	default:
++		return -ENOSYS;
++	}
++}
++
+ static void do_user_trap(struct pt_regs *regs, int signo, int code,
+ 			 unsigned long addr)
+ {
+@@ -197,6 +344,18 @@ void __noreturn user_mode_loop(struct pt_regs *regs)
+ #else
+ 		local_irq_enable();
+ #endif
++		if (unlikely(current->mm->binfmt == &wasm_probe_format)) {
++			u64 exec_id = current->self_exec_id;
++			int status = native_start();
++
++			local_irq_disable();
++			if (current->self_exec_id != exec_id)
++				continue; /* Re-enter the new image with its own regs/mm. */
++			regs->user.x[0] = status;
++			regs->user.x[8] = __NR_exit_group;
++			do_syscall(regs);
++			BUG();
++		}
+ 		ev = kw_run(cpu, &regs->user);
+ 		local_irq_disable();
+ 

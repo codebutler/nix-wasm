@@ -1,0 +1,340 @@
+diff --git a/guest/src/kwwasi.c b/guest/src/kwwasi.c
+index e18b7e0..51f57a5 100644
+--- a/guest/src/kwwasi.c
++++ b/guest/src/kwwasi.c
+@@ -226,6 +226,12 @@ enum {
+ 	R_SHUTDOWN = 42,  /* u32 fd, u32 WASI sdflags (1 read, 2 write) */
+ 	R_SPAWN = 43,     /* u32 start argument -> u32 tid (its THREAD came on a connection of its own) */
+ 	R_ALLOCATE = 44,  /* u32 fd, u64 offset, u64 len (posix_fallocate: fallocate mode 0) */
++	R_LINUX_GETPPID = 45,
++	R_LINUX_MONOTONIC = 46,
++	R_LINUX_ID = 47,
++	R_LINUX_STATX = 48,
++	R_LINUX_GETDENTS64 = 49,
++	R_LINUX_OPENAT = 50,
+ };
+ 
+ /*
+@@ -878,6 +884,77 @@ static int serve(uint32_t op, struct req *r, struct buf *out)
+ 
+ #define SYS(x) do { if ((x) < 0) e = errno; } while (0)
+ 	switch (op) {
++	case R_LINUX_ID: { /* scalar identity calls without pointer arguments */
++		unsigned nr = ru32(r);
++		if (nr != SYS_getuid && nr != SYS_geteuid && nr != SYS_getgid &&
++		    nr != SYS_getegid && nr != SYS_getpid && nr != SYS_gettid)
++			return ENOSYS;
++		bu32(out, syscall(nr));
++		break;
++	}
++	case R_LINUX_STATX: { /* statx has a fixed-width Linux UAPI */
++		int fd = ru32(r), flags = ru32(r);
++		unsigned mask = ru32(r);
++		char *name = rrest(r, owned);
++		struct statx st = { 0 };
++		if (!r->bad) {
++			SYS(syscall(SYS_statx, fd, name, flags, mask, &st));
++			if (!e)
++				memcpy(bspace(out, sizeof(st)), &st,
++				       sizeof(st));
++		}
++		break;
++	}
++	case R_LINUX_GETDENTS64: {
++		int fd = ru32(r);
++		unsigned len = ru32(r);
++		if (len > (1U << 20))
++			return EINVAL;
++		void *buf = bspace(out, len);
++		long n = syscall(SYS_getdents64, fd, buf, len);
++		out->len -= len;
++		if (n < 0)
++			e = errno;
++		else
++			out->len += n;
++		break;
++	}
++	case R_LINUX_OPENAT: { /* read-only openat for directory traversal; convert flags */
++		int fd = ru32(r);
++		unsigned flags = ru32(r);
++		char *name = rrest(r, owned);
++		if (flags & ~(0200000 | 0400000 | 0100000 | 02000000 | 04000)) {
++			e = EINVAL;
++			break;
++		}
++		int native = (flags & 0200000 ? O_DIRECTORY : 0) |
++			     (flags & 0400000 ? O_NOFOLLOW : 0) |
++			     (flags & 02000000 ? O_CLOEXEC : 0) |
++			     (flags & 04000 ? O_NONBLOCK : 0);
++		if (r->bad) {
++			e = EINVAL;
++			break;
++		}
++		int result = openat(fd, name, native);
++		if (result < 0)
++			e = errno;
++		else {
++			forget_kind(result);
++			bu32(out, result);
++		}
++		break;
++	}
++	case R_LINUX_GETPPID: /* spike: Linux getppid in the interpreter task */
++		bu32(out, getppid());
++		break;
++	case R_LINUX_MONOTONIC: { /* CLOCK_MONOTONIC for the loop's two timestamps */
++		struct timespec ts;
++		SYS(clock_gettime(CLOCK_MONOTONIC, &ts));
++		if (!e)
++			bu64(out,
++			     (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec);
++		break;
++	}
+ 	case R_READ:
+ 	case R_PREAD: {
+ 		int fd = ru32(r);
+diff --git a/js/core/wasi-exec.ts b/js/core/wasi-exec.ts
+index acb3f24..d54793d 100644
+--- a/js/core/wasi-exec.ts
++++ b/js/core/wasi-exec.ts
+@@ -594,6 +594,19 @@ async function runProgram(conn: VsockConnection, reader: ByteReader, start: Uint
+ 	const { module } = compiled;
+ 	let threads = false, memoryImport = false;
+ 	for (const imp of WebAssembly.Module.imports(module)) {
++		if (
++			imp.module === "env" &&
++			(/^__wasm_syscall_[0-6]$/.test(imp.name) ||
++				[
++					"__wasm_abort",
++					"capture_stack",
++					"__stack_pointer",
++					"__table_base",
++					"__memory_base",
++					"__indirect_function_table",
++				].includes(imp.name))
++		)
++			continue;
+ 		if (WASI_MODULES.includes(imp.module)) continue;
+ 		if (imp.module === WASI_MEMORY.module && imp.name === WASI_MEMORY.name && imp.kind === "memory") memoryImport = true;
+ 		else if (imp.module === WASI_THREAD_SPAWN.module && imp.name === WASI_THREAD_SPAWN.name && imp.kind === "function") threads = true;
+diff --git a/js/core/wasi-program.ts b/js/core/wasi-program.ts
+index 294e88f..4755f31 100644
+--- a/js/core/wasi-program.ts
++++ b/js/core/wasi-program.ts
+@@ -98,6 +98,12 @@ const R_SEND = 41;
+ const R_SHUTDOWN = 42;
+ const R_SPAWN = 43;
+ const R_ALLOCATE = 44;
++const R_LINUX_GETPPID = 45;
++const R_LINUX_MONOTONIC = 46;
++const R_LINUX_ID = 47;
++const R_LINUX_STATX = 48;
++const R_LINUX_GETDENTS64 = 49;
++const R_LINUX_OPENAT = 50;
+ 
+ /** @internal The import modules a program may use: WASI preview 1, and preview 0 (adapted). */
+ export const WASI_MODULES = ["wasi_snapshot_preview1", "wasi_unstable"];
+@@ -453,6 +459,7 @@ export function serveWasiProgram(port: WasiProgramPort): void {
+ }
+ 
+ interface Reply {
++	linuxErr?: number;
+ 	err: number;
+ 	data: Uint8Array;
+ }
+@@ -519,7 +526,43 @@ class Program {
+ 		try {
+ 			// env.memory: the owner's shared one, or one of this program's own.
+ 			this.memory = start.memory ?? (start.memoryType && new WebAssembly.Memory(start.memoryType));
+-			instance = await WebAssembly.instantiate(module, this.imports(module));
++			const imports = this.imports(module);
++			if (WebAssembly.Module.imports(module).some((i) => i.name === "__memory_base")) {
++				const sp = 8 << 20;
++				if (!this.memory) throw Error("missing process memory");
++				if (this.memory.buffer.byteLength < 16 << 20)
++					this.memory.grow(256 - this.memory.buffer.byteLength / 65536);
++				Object.assign(imports.env, {
++					__stack_pointer: new WebAssembly.Global({ value: "i32", mutable: true }, sp),
++					__memory_base: 65536,
++					__table_base: 1,
++					__indirect_function_table: new WebAssembly.Table({
++						initial: 16384,
++						element: "anyfunc",
++					}),
++					capture_stack: () => {
++						throw Error("fork requires a compatible loader");
++					},
++					__wasm_abort: () => {
++						throw Error("musl abort");
++					},
++				});
++				let string = sp + 65536;
++				const words = [this.#args.length];
++				for (const list of [this.#args, this.#env]) {
++					for (const value of list) {
++						words.push(string);
++						this.#u8.set(value, string);
++						string += value.length + 1;
++					}
++					words.push(0);
++				}
++				this.#u8.set(crypto.getRandomValues(new Uint8Array(16)), string);
++				words.push(6, 4096, 25, string, 0, 0);
++				words.forEach((v, i) => this.#dv.setUint32(sp + i * 4, v, true));
++			}
++			instance = await WebAssembly.instantiate(module, imports);
++			(instance.exports.__wasm_apply_data_relocs as (()=>void)|undefined)?.();
+ 		} catch (e) {
+ 			return this.#exit(126, `kwwasi: ${name}: ${(e as Error)?.message ?? e}`);
+ 		}
+@@ -571,7 +614,7 @@ class Program {
+ 	#call(op: number, req: Enc, tail?: Uint8Array[]): Maybe<Reply> {
+ 		const toReply = (body: Uint8Array): Reply => {
+ 			const err = new DataView(body.buffer, body.byteOffset, body.byteLength).getInt32(0, true);
+-			return { err: err ? wasiErrno(err) : 0, data: body.subarray(4) };
++			return { linuxErr: err, err: err ? wasiErrno(err) : 0, data: body.subarray(4) };
+ 		};
+ 		const ch = this.#ch, ctl = this.#ctl;
+ 		if (!ch || !ctl) {
+@@ -1041,8 +1084,141 @@ class Program {
+ 				throw new ProcExit(code);
+ 			},
+ 		};
++		let heapEnd = 16 << 20;
++		let nextMap = 64 << 20;
+ 		const out: Record<string, Record<string, unknown>> = {};
+ 		for (const imp of WebAssembly.Module.imports(module)) {
++			if (imp.module === "env" && /^__wasm_syscall_[0-6]$/.test(imp.name)) {
++				const call = (
++					_sp: number,
++					_tp: number,
++					nr: number,
++					fd: number,
++					ptr: number,
++					len: number,
++					arg3: number,
++					arg4: number,
++					arg5: number,
++				) => {
++					const result = (r: Reply) => (r.err ? -(r.linuxErr || 5) : this.#u32(r));
++					if (nr === 222) {
++						// mmap2(NULL, length, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0).
++						if (
++							fd !== 0 ||
++							ptr <= 0 ||
++							len !== 3 ||
++							(arg3 & ~0x8000) !== 0x22 ||
++							arg4 !== -1 ||
++							arg5 !== 0
++						)
++							return -38;
++						const base = nextMap;
++						const end = base + Math.ceil(ptr / 4096) * 4096;
++						if (end > 128 << 20) return -12;
++						const pages = Math.ceil((end - this.#u8.length) / 65536);
++						if (pages > 0) this.memory!.grow(pages);
++						nextMap = end;
++						return base;
++					}
++					if (nr === 214) {
++						const addr = fd >>> 0;
++						if (addr >= 16 << 20 && addr <= 64 << 20) {
++							const extra = Math.ceil((addr - this.#u8.length) / 65536);
++							if (extra > 0) this.memory!.grow(extra);
++							heapEnd = addr;
++						}
++						return heapEnd;
++					}
++					if ([172, 174, 175, 176, 177, 178].includes(nr))
++						return then(this.#call(R_LINUX_ID, new Enc().u32(nr)), result);
++					if (nr === 56 || nr === 291) {
++						ptr >>>= 0;
++						if (ptr >= this.#u8.length) return -14;
++						const path = this.#u8.subarray(ptr, ptr + 4096);
++						const n = path.indexOf(0);
++						if (n < 0) return -36;
++						const args = new Enc().u32(fd).u32(len);
++						if (nr === 56)
++							return then(this.#call(R_LINUX_OPENAT, args, [path.subarray(0, n)]), result);
++						const dst = arg4 >>> 0;
++						if (dst + 256 > this.#u8.length) return -14;
++						return then(
++							this.#call(R_LINUX_STATX, args.u32(arg3), [path.subarray(0, n)]),
++							(r) => {
++								if (r.err) return -(r.linuxErr || 5);
++								this.#u8.set(r.data, dst);
++								return 0;
++							},
++						);
++					}
++					if (nr === 57)
++						return then(this.#call(R_CLOSE, new Enc().u32(fd)), (r) =>
++							r.err ? -(r.linuxErr || 5) : 0,
++						);
++					if (nr === 61) {
++						ptr >>>= 0;
++						len >>>= 0;
++						if (ptr + len > this.#u8.length) return -14;
++						return then(
++							this.#call(R_LINUX_GETDENTS64, new Enc().u32(fd).u32(Math.min(len, MAX_IO))),
++							(r) => {
++								if (r.err) return -(r.linuxErr || 5);
++								this.#u8.set(r.data, ptr);
++								return r.data.length;
++							},
++						);
++					}
++					if (nr === 173)
++						return then(this.#call(R_LINUX_GETPPID, new Enc()), (r) =>
++							r.err ? -(r.linuxErr || 5) : this.#u32(r),
++						);
++					if (nr === 93 || nr === 94) throw new ProcExit(fd);
++					if (nr === 403 && fd === 1) {
++						ptr >>>= 0;
++						if (ptr + 16 > this.#u8.length) return -14;
++						return then(this.#call(R_LINUX_MONOTONIC, new Enc()), (r) => {
++							if (r.err) return -(r.linuxErr || 5);
++							const ns = new DataView(r.data.buffer, r.data.byteOffset).getBigUint64(0, true);
++							this.#dv.setBigInt64(ptr, ns / 1000000000n, true);
++							this.#dv.setBigInt64(ptr + 8, ns % 1000000000n, true);
++							return 0;
++						});
++					}
++					if (nr === 66) {
++						const parts = [];
++						ptr >>>= 0;
++						if (len < 0 || len > 1024 || ptr + len * 8 > this.#u8.length) return -22;
++						let total = 0;
++						for (let i = 0; i < len; i++) {
++							const start = this.#dv.getUint32(ptr + i * 8, true),
++								size = this.#dv.getUint32(ptr + i * 8 + 4, true);
++							if (start + size > this.#u8.length) return -14;
++							const take = Math.min(size, MAX_IO - total);
++							parts.push(this.#u8.subarray(start, start + take));
++							total += take;
++							if (total === MAX_IO) break;
++						}
++						return then(this.#call(R_WRITE, new Enc().u32(fd), parts), (r) =>
++							r.err ? -(r.linuxErr || 5) : this.#u32(r),
++						);
++					}
++					if (nr !== 64) {
++						this.#port.post({ t: "log", msg: "unsupported Linux syscall " + nr });
++						return -38;
++					}
++					ptr >>>= 0;
++					len >>>= 0;
++					if (ptr + len > this.#u8.length) return -14;
++					return then(
++						this.#call(R_WRITE, new Enc().u32(fd), [
++							this.#u8.subarray(ptr, ptr + Math.min(MAX_IO, len)),
++						]),
++						(r) => (r.err ? -(r.linuxErr || 5) : this.#u32(r)),
++					);
++				};
++				(out.env ??= {})[imp.name] = this.#ch ? call : new WebAssembly.Suspending(call);
++				continue;
++			}
+ 			if (imp.module === WASI_MEMORY.module && imp.name === WASI_MEMORY.name && imp.kind === "memory") {
+ 				(out[imp.module] ??= {})[imp.name] = this.memory;
+ 				continue;
