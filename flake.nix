@@ -1520,6 +1520,9 @@
         # through fpcast, runtime/demo/node/xchat-smoke.mjs); the same smoke
         # also drives a live Xvfb + xwd pixel proof of the real main window.
         xchat = cross.xchat;
+        # `file(1)` + libmagic: identify a file's type. In the guest's
+        # systemPackages (userspace/system.nix); exposed for building alone.
+        file = cross.file;
 
         # gcolor3 — stock nixpkgs GTK3 color chooser; no override needed (shared
         # cross fixes + auto-fpcast via gtk3). A build target for verification;
