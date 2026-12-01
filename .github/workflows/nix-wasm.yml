@@ -1193,6 +1193,9 @@ jobs:
           # cairo-png headless, zero source patches. The game windows are
           # browser checks on the rig. Gating.
           run_smoke demo/node/rsvg-smoke.mjs
+          # file(1): names a script, a gzip stream and a directory, so
+          # libmagic found its compiled database. Gating.
+          run_smoke demo/node/file-smoke.mjs
 
       - name: Boot full nix system + nix install smokes (gtk)
         working-directory: runtime
@@ -1578,6 +1581,9 @@ jobs:
             # The GNOME-games tier render (rsvg-convert → libcroco → librsvg →
             # pango/cairo → cairo-png, headless).
             run_smoke demo/node/rsvg-smoke.mjs
+            # file(1): names a script, a gzip stream and a directory, so
+            # libmagic found its compiled database. Gating.
+            run_smoke demo/node/file-smoke.mjs
 
       # Browser-only regressions (#137/#139) must gate the shipped default,
       # which is now this MMU/fork artifact set rather than the NOMMU mode job

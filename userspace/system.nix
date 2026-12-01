@@ -171,6 +171,10 @@ let
                             # baked-ICONDIR icon — XCHATSHAREDIR is this package's
                             # own store path, no pathsToLink entry needed).
           dbusPackage       # One guest session bus for SNI and desktop notifications.
+          cross.file        # file(1): identify a file's type. libmagic reads its
+                            # compiled database from the package's own store path
+                            # (share/misc/magic.mgc, baked in at build), so it
+                            # needs no pathsToLink entry.
         ] ++ toolchain ++ extraSystemPackages);  # toolchain: nix, ash — on PATH from the closure; extraSystemPackages: guest acceptance programs whose store paths must ride the served closure (dltest's side modules)
         environment.defaultPackages = lib.mkForce [ ];
         environment.variables.TERM = "xterm-256color";
