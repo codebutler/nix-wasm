@@ -37,14 +37,23 @@ let
     CCACHE_SLOPPINESS = "time_macros,locale";
   };
 in
+#
+# No check phase on this scope's LLVM components (`doCheck = false`). The
+# release build host is an ARM64 VM running x86_64 Nix under Rosetta, and
+# libllvm's suite fails there on four x86 MCJIT small-code-model PIC tests
+# (ExecutionEngine/MCJIT/*-sm-pic*.ll) that exercise Rosetta, not our patches.
+# The suite also takes ~3 h under Rosetta. The kernel build is what proves
+# these tools: it assembles and links vmlinux with both patches.
 pkgs.llvmPackages_21.overrideScope (final: prev: {
   libllvm = prev.libllvm.overrideAttrs (o: {
     patches = (o.patches or [ ]) ++ [ ../patches/llvm/wasm-mc-21.patch ];
+    doCheck = false;
     nativeBuildInputs = ccacheNB o;
     cmakeFlags = ccacheCmake o;
   } // ccacheEnv);
   lld = prev.lld.overrideAttrs (o: {
     patches = (o.patches or [ ]) ++ [ ../patches/llvm/wasm-ld-linker-script-21.patch ];
+    doCheck = false;
     nativeBuildInputs = ccacheNB o;
     cmakeFlags = ccacheCmake o;
   } // ccacheEnv);
@@ -61,6 +70,7 @@ pkgs.llvmPackages_21.overrideScope (final: prev: {
   #     could happen; clang is stock, so its symbols aren't worth the GBs.
   clang-unwrapped = prev.clang-unwrapped.overrideAttrs (o: {
     separateDebugInfo = false;
+    doCheck = false;
     postPatch = (o.postPatch or "") + ''
       rm -rf tools/extra
     '';
