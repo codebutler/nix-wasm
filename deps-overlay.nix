@@ -268,6 +268,18 @@ in
     }))
     prev.wget;
 
+  # file(1) / libmagic maps its compiled database and then mprotects it
+  # read-only, treating a failed mprotect as fatal. The NOMMU kernel has no
+  # mprotect (ENOSYS), so on the NOMMU guest every `file` call failed with
+  # "cannot mprotect … magic.mgc (Function not implemented)" whenever the
+  # database's filesystem could be mapped (the installed ext4 image). The
+  # read-only step is hardening only: on ENOSYS keep the private writable copy.
+  file = whenWasm
+    (p: p.overrideAttrs (o: {
+      patches = (o.patches or [ ]) ++ [ ./patches/file/0001-nommu-mprotect-enosys.patch ];
+    }))
+    prev.file;
+
   # --- alsa-lib: the guest ALSA userspace (issue #145 guest audio) ------------
   # Cross-builds against the virtio-snd sound card (kernel patch 0027 +
   # runtime/virtio/snd-device.js). Static like everything else (platform flag);
