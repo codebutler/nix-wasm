@@ -88,7 +88,9 @@ jobs:
       # "rclone: command not found" (exit 127) right at the upload. Same
       # provisioning step pr-preview.yml already uses for its own rclone sync.
       - name: Install rclone
-        run: curl -fsSL https://rclone.org/install.sh | sudo bash
+        # The dedicated runner keeps its tools across jobs, and install.sh exits
+        # 3 when rclone is already there, so install only when it is missing.
+        run: command -v rclone >/dev/null || curl -fsSL https://rclone.org/install.sh | sudo bash
 
       - name: Build + publish the linux channel to R2
         env:
