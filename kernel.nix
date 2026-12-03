@@ -536,6 +536,9 @@ void start_thread(struct pt_regs *regs, unsigned long stack_pointer)'
       --enable CONFIG_NET_9P_VIRTIO --enable CONFIG_9P_FS \
       --enable CONFIG_DEVTMPFS --enable CONFIG_DEVTMPFS_MOUNT \
       --enable CONFIG_FILE_LOCKING \
+      `# The guest's hostname from the first process on (uname -n, the shell` \
+      `# prompt), with no boot-time sethostname step. Default was "(none)".` \
+      --set-str CONFIG_DEFAULT_HOSTNAME yorenix \
       `# Wayland Phase 1 (1a/1b): virtio core + the Wasm host-callback transport` \
       `# (patch 0013), its 2-vq echo self-test, and the virtio_wl driver` \
       `# (/dev/wl0). VIRTIO/VIRTIO_MENU are off in wasm32_nommu_defconfig; turn` \
@@ -684,6 +687,9 @@ void start_thread(struct pt_regs *regs, unsigned long stack_pointer)'
     grep -qE "^CONFIG_SND_VIRTIO=y" build/.config \
       || { echo "ERROR: CONFIG_SND_VIRTIO did not stick (olddefconfig dropped it" \
                 "— check the CONFIG_SOUND/CONFIG_SND gates)" >&2; exit 1; }
+
+    grep -qxF 'CONFIG_DEFAULT_HOSTNAME="yorenix"' build/.config \
+      || { echo "ERROR: CONFIG_DEFAULT_HOSTNAME did not stick" >&2; exit 1; }
 
     # #177 G1: writable FS on virtio-blk — EXT2 (mkfs.ext2) + EXT4 must stick.
     grep -qE "^CONFIG_EXT2_FS=y" build/.config \
