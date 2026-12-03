@@ -1,0 +1,17 @@
+--- a/src/apprentice.c
++++ b/src/apprentice.c
+@@ -3382,7 +3382,13 @@
+ 		goto error;
+ 	}
+ #ifdef QUICK
+-	if (mprotect(map->p, CAST(size_t, st.st_size), PROT_READ) == -1) {
++	/*
++	 * Making the map read-only is hardening, not something the lookup
++	 * needs. A kernel without an MMU has no mprotect (ENOSYS): keep the
++	 * writable private copy it mapped.
++	 */
++	if (mprotect(map->p, CAST(size_t, st.st_size), PROT_READ) == -1 &&
++	    errno != ENOSYS) {
+ 		file_error(ms, errno, "cannot mprotect `%s'", dbname);
+ 		goto error;
+ 	}
