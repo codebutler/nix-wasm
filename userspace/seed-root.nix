@@ -24,6 +24,22 @@ pkgs.runCommand "wasm-seed-root"
       cp -a "$p" $out/nix/store/
     done < ${closure}/store-paths
 
+    # The copy must be the closure, byte for byte in size. A release build on
+    # the Rosetta host once shipped gcalctool cut to exactly 32 MiB and
+    # galculator to 28 MiB (exec then failed with SIGILL, exit 132) while the
+    # store paths themselves were whole. Compare every entry's type, size and
+    # link target with its source and fail rather than seed a broken system.
+    while read -r p; do
+      d=$out/nix/store/$(basename "$p")
+      if ! diff <(find "$p" -printf '%y %s %l %P\n' | sort) \
+                <(find "$d" -printf '%y %s %l %P\n' | sort) >/dev/null; then
+        echo "ERROR: seed copy of $p differs from the store path:" >&2
+        diff <(find "$p" -printf '%y %s %l %P\n' | sort) \
+             <(find "$d" -printf '%y %s %l %P\n' | sort) | head -20 >&2
+        exit 1
+      fi
+    done < ${closure}/store-paths
+
     ln -s ${toplevel} $out/nix/var/nix/profiles/system-1-link
     ln -s system-1-link $out/nix/var/nix/profiles/system
 
