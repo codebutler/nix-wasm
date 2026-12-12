@@ -44,6 +44,8 @@ export const P9 = {
   Rsetattr: 27,
   Txattrwalk: 30,
   Rxattrwalk: 31,
+  Txattrcreate: 32,
+  Rxattrcreate: 33,
   Treaddir: 40,
   Rreaddir: 41,
   Tfsync: 50,
@@ -52,6 +54,8 @@ export const P9 = {
   Rlock: 53,
   Tgetlock: 54,
   Rgetlock: 55,
+  Tlink: 70,
+  Rlink: 71,
   Tmkdir: 72,
   Rmkdir: 73,
   Trenameat: 74,
@@ -119,6 +123,7 @@ export const E = {
   NOSYS: 38,
   NOTEMPTY: 39,
   NODATA: 61, // ENODATA — "no such xattr" (overlayfs treats this as "not set")
+  OPNOTSUPP: 95, // EOPNOTSUPP — unsupported xattr/link op on basic VFS backends
 };
 
 // Sentinels + version string.
@@ -346,6 +351,29 @@ export interface Txattrwalk {
   newfid: number;
   name: string;
 }
+export interface Txattrcreate {
+  type: typeof P9.Txattrcreate;
+  tag?: number;
+  fid: number;
+  name: string;
+  attr_size: number;
+  flags: number;
+}
+export interface Rxattrcreate {
+  type: typeof P9.Rxattrcreate;
+  tag?: number;
+}
+export interface Tlink {
+  type: typeof P9.Tlink;
+  tag?: number;
+  dfid: number;
+  fid: number;
+  name: string;
+}
+export interface Rlink {
+  type: typeof P9.Rlink;
+  tag?: number;
+}
 export interface Treaddir {
   type: typeof P9.Treaddir;
   tag?: number;
@@ -520,10 +548,12 @@ export type P9Request =
   | Tgetattr
   | Tsetattr
   | Txattrwalk
+  | Txattrcreate
   | Treaddir
   | Tfsync
   | Tlock
   | Tgetlock
+  | Tlink
   | Tmkdir
   | Trenameat
   | Tunlinkat
@@ -548,10 +578,12 @@ export type P9Reply =
   | Rreadlink
   | Rgetattr
   | Rsetattr
+  | Rxattrcreate
   | Rreaddir
   | Rfsync
   | Rlock
   | Rgetlock
+  | Rlink
   | Rmkdir
   | Rrenameat
   | Runlinkat
@@ -853,6 +885,21 @@ export function encode(msg: P9Message): Uint8Array {
       w.u32(msg.fid);
       w.u32(msg.newfid);
       w.str(msg.name);
+      break;
+    case P9.Txattrcreate:
+      w.u32(msg.fid);
+      w.str(msg.name);
+      w.u64(msg.attr_size);
+      w.u32(msg.flags);
+      break;
+    case P9.Rxattrcreate:
+      break;
+    case P9.Tlink:
+      w.u32(msg.dfid);
+      w.u32(msg.fid);
+      w.str(msg.name);
+      break;
+    case P9.Rlink:
       break;
     case P9.Treaddir:
       w.u32(msg.fid);
@@ -1195,6 +1242,33 @@ export function decode(input: Uint8Array): P9Message {
         fid: r.u32(),
         newfid: r.u32(),
         name: r.str(),
+      };
+    case P9.Txattrcreate:
+      return {
+        type: P9.Txattrcreate,
+        tag,
+        fid: r.u32(),
+        name: r.str(),
+        attr_size: r.u64(),
+        flags: r.u32(),
+      };
+    case P9.Rxattrcreate:
+      return {
+        type: P9.Rxattrcreate,
+        tag,
+      };
+    case P9.Tlink:
+      return {
+        type: P9.Tlink,
+        tag,
+        dfid: r.u32(),
+        fid: r.u32(),
+        name: r.str(),
+      };
+    case P9.Rlink:
+      return {
+        type: P9.Rlink,
+        tag,
       };
     case P9.Treaddir:
       return {

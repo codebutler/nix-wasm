@@ -109,7 +109,8 @@ pkgs.runCommand "wasm-initramfs"
   ''
     root=$(mktemp -d)
     mkdir -p "$root/bin" "$root/sbin" "$root/proc" "$root/sys" "$root/dev" \
-             "$root/mnt" "$root/nix" "$root/run" "$root/etc" "$root/root" "$root/tmp"
+             "$root/mnt" "$root/newroot" "$root/nix" "$root/run" "$root/etc" \
+             "$root/root" "$root/tmp"
 
     # busybox binary + its complete applet symlink set (relative -> busybox).
     cp -a ${busybox}/bin/. "$root/bin/"

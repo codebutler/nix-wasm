@@ -19,11 +19,24 @@ import type { VringLayout } from "./vring.ts";
 
 const SLOT_WORDS = 9;
 // Device-index capacity of the cross-worker table. Must cover every VW_DEV_*
-// the transport registers: WL=0, ECHO=1, NET=2, BLK=3, the virtio-9p channels
-// 9P_ROOT=4 / 9P_NIXCACHE=5, VSOCK=7, and the issue-#83 block of CONSOLE_DEVICES=8
-// single-port virtio-console devices at indices 8..15 (CONSOLE_BASE=8). 16 covers
-// indices 0..15.
-const MAX_DEVS = 16;
+// the transport registers: WL=0, BLK_STATE=1, NET=2, BLK=3, 9P_ROOT=4,
+// 9P_NIXCACHE=5, SND=6, VSOCK=7, CONSOLE_BASE=8..15, and the codebutler/pc#2562
+// 9P root channels 9P_LINUXROOT=16 / 9P_NIXSTORE=17. 32 covers indices 0..31.
+export const MAX_VIRTIO_DEVS = 32;
+const MAX_DEVS = MAX_VIRTIO_DEVS;
+
+// Used-buffer IRQ mapping (must match drivers/virtio/virtio_wasm.c):
+//   dev 0..15  -> IRQ 8..23   (VIRTIO_WASM_IRQ_BASE + dev)
+//   console config IRQs 0..7  -> IRQ 24..31 (VW_CONSOLE_CONFIG_IRQ_BASE + idx)
+//   dev 16..31 -> IRQ 32..47  (VIRTIO_WASM_EXT_IRQ_BASE + (dev - 16))
+export const VIRTIO_WASM_IRQ_BASE = 8;
+export const VIRTIO_WASM_EXT_IRQ_BASE = 32;
+
+/** Compute the kernel used-buffer IRQ number for a virtio_wasm device index. */
+export function virtioWasmIrq(dev: number): number {
+  const id = dev >>> 0;
+  return id < 16 ? VIRTIO_WASM_IRQ_BASE + id : VIRTIO_WASM_EXT_IRQ_BASE + (id - 16);
+}
 // Per-device queue capacity. A single-port virtio-console uses 2 vqs (rx/tx);
 // virtio-vsock uses 3 (rx/tx/event), the ceiling here. 4 is a small safety
 // margin. The SAB is MAX_DEVS*MAX_QS*9*4 bytes (2304 B at 16×4), threaded into

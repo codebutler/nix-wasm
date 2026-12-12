@@ -60,6 +60,18 @@ pkgs.writeText "init" ''
   # get_user_pages(), so use the normal direct-read path there.
   RO="$M${pkgs.lib.optionalString (!forkMode) ",cache=loose,ignoreqv"}"
 
+  # ---- codebutler/pc#2562: 9P guest root (`rootfstype=9p` + `switch_root`) ---
+  # When booted with rootfstype=9p or yore.root=9p, mount the 9P root channel
+  # (`linuxroot`) onto /newroot, mount the RO cache=loose /nix/store channel
+  # (`nixstore`), mount virtual filesystems (/proc, /sys, /dev, /tmp, /run),
+  # seed base binaries on cold boots, and switch_root into stage-2.
+  # Legacy ramfs/state-disk/squashfs boots fall straight through untouched.
+  YORE_FORK_MODE="${if forkMode then "1" else "0"}"
+  YORE_NIXPKGS_CHANNEL="${pkgs.lib.optionalString (nixpkgsChannel != null) (toString nixpkgsChannel)}"
+  YORE_DEFAULT_9P_OPTS="$M"
+  ${builtins.readFile ./yore-ninep-root.sh}
+  yore_try_ninep_root || true
+
   # pc's VFS (user files) at /mnt/yore.
   mkdir -p /mnt/yore
   mount -t 9p -o "$M,aname=/" yoreroot /mnt/yore 2>/dev/null || echo "yore: /mnt/yore 9p mount failed"

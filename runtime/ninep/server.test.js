@@ -673,3 +673,73 @@ describe("opt-in RPC trace (#151 software-MMU 9P localizer)", () => {
     expect(r.qids.length).toBe(2);
   });
 });
+
+describe("POSIX 9P2000.L root operations (Tlink, Tsetattr mode/uid/gid, Txattrcreate)", () => {
+  test("Tlink creates a shared-inode hard link that survives unlinking the original", async () => {
+    const lvfs = MemVfs.from({ dir: { "orig.txt": "shared-bytes" } });
+    const lsrv = createNinePServer({ vfs: lvfs });
+    const c = client(lsrv);
+    const root = await mount(c);
+    const { fid: dirFid } = await walk(c, root, ["dir"]);
+    const { fid: origFid } = await walk(c, dirFid, ["orig.txt"]);
+
+    const linked = await c.rpc({ type: P9.Tlink, dfid: dirFid, fid: origFid, name: "alias.txt" });
+    expect(linked.type).toBe(P9.Rlink);
+
+    const { fid: aliasFid } = await walk(c, dirFid, ["alias.txt"]);
+    const origAttr = await c.rpc({ type: P9.Tgetattr, fid: origFid, request_mask: 0x7ff });
+    const aliasAttr = await c.rpc({ type: P9.Tgetattr, fid: aliasFid, request_mask: 0x7ff });
+    expect(origAttr.qid.path).toBe(aliasAttr.qid.path);
+    expect(origAttr.nlink).toBe(2);
+    expect(aliasAttr.nlink).toBe(2);
+
+    // Unlink original; hard link still reads intact with nlink=1
+    const unl = await c.rpc({ type: P9.Tunlinkat, dirfid: dirFid, name: "orig.txt", flags: 0 });
+    expect(unl.type).toBe(P9.Runlinkat);
+
+    const afterAttr = await c.rpc({ type: P9.Tgetattr, fid: aliasFid, request_mask: 0x7ff });
+    expect(afterAttr.nlink).toBe(1);
+    await c.rpc({ type: P9.Tlopen, fid: aliasFid, flags: 0 });
+    const rd = await c.rpc({ type: P9.Tread, fid: aliasFid, offset: 0, count: 64 });
+    expect(new TextDecoder().decode(rd.data)).toBe("shared-bytes");
+  });
+
+  test("Tsetattr persists mode/uid/gid on MemVfs and Txattrcreate returns EOPNOTSUPP", async () => {
+    const lvfs = MemVfs.from({ "script.sh": "#!/bin/sh\n" });
+    const lsrv = createNinePServer({ vfs: lvfs });
+    const c = client(lsrv);
+    const root = await mount(c);
+    const { fid } = await walk(c, root, ["script.sh"]);
+
+    // valid = MODE(1) | UID(2) | GID(4)
+    const set = await c.rpc({
+      type: P9.Tsetattr,
+      fid,
+      valid: 0x1 | 0x2 | 0x4,
+      mode: 0o640,
+      uid: 1000,
+      gid: 1001,
+      size: 0,
+      atime_sec: 0,
+      atime_nsec: 0,
+      mtime_sec: 0,
+      mtime_nsec: 0,
+    });
+    expect(set.type).toBe(P9.Rsetattr);
+
+    const attr = await c.rpc({ type: P9.Tgetattr, fid, request_mask: 0x7ff });
+    expect(attr.mode).toBe(0o100640);
+    expect(attr.uid).toBe(1000);
+    expect(attr.gid).toBe(1001);
+
+    const xattr = await c.rpc({
+      type: P9.Txattrcreate,
+      fid,
+      name: "security.capability",
+      attr_size: 4,
+      flags: 0,
+    });
+    expect(xattr.type).toBe(P9.Rlerror);
+    expect(xattr.ecode).toBe(E.OPNOTSUPP);
+  });
+});

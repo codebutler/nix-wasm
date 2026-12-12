@@ -12,6 +12,7 @@
 // browser/worker (where pc runs) and in bun; not in plain Node. Node harnesses
 // use baseUrl-mode.
 import { bootLinux } from "./boot.ts";
+import type { NinePRootBootOptions } from "./boot.ts";
 import { createNixCacheExport } from "./nix-cache.ts";
 import type { NinePVfs } from "./ninep/server.ts";
 
@@ -20,8 +21,10 @@ export async function bootNixSystem(opts: {
   baseUrl?: string | URL; // baseUrl-mode: dir holding the artifacts
   vmlinux?: ArrayBuffer | Blob; // bytes-mode: kernel wasm bytes
   initramfs?: ArrayBuffer | Blob; // bytes-mode: initramfs.cpio.gz bytes
-  squashfs?: ArrayBuffer | (() => Promise<ArrayBuffer>); // optional in bytes-mode; omitted = no squashfs (preseeded state disk)
+  squashfs?: ArrayBuffer | (() => Promise<ArrayBuffer>); // optional in bytes-mode; omitted = no squashfs (preseeded state disk or 9P root)
   stateDisk?: { image: ArrayBuffer | SharedArrayBuffer | Uint8Array; onDirty?: () => void }; // #177: RW /dev/vdb; >64 MiB must be a full SharedArrayBuffer
+  /** codebutler/pc#2562: 9P2000.L guest root (`linuxroot` + `nixstore`) boot config. */
+  ninepRoot?: NinePRootBootOptions;
   nixCacheBaseUrl?: string; // bytes-mode: the lazy nix-cache base URL
   onModuleCached?: () => void;
   cmdline?: string;
@@ -67,13 +70,16 @@ export async function bootNixSystem(opts: {
   const initrdUrl = opts.initramfs != null ? toUrl(opts.initramfs) : u("initramfs.cpio.gz");
 
   // The base store squashfs: caller-provided bytes (pc) or fetched from baseUrl.
+  // When booting with a 9P guest root (`ninepRoot`), omit automatic base.squashfs
+  // fetching unless the caller explicitly passed `squashfs`.
   let squashfs: ArrayBuffer | undefined;
   if (useNix) {
     if (typeof opts.squashfs === "function") squashfs = await opts.squashfs();
     else if (opts.squashfs) squashfs = opts.squashfs;
-    // Preseeded installed images ship no squashfs (the system lives on the
-    // state disk), so bytes-mode may omit it.
-    else if (hasBaseUrl) squashfs = await (await fetch(u("base.squashfs"))).arrayBuffer();
+    // Preseeded installed images and 9P-root boots ship no squashfs.
+    else if (hasBaseUrl && !opts.ninepRoot) {
+      squashfs = await (await fetch(u("base.squashfs"))).arrayBuffer();
+    }
   }
 
   const nixCacheBase =
@@ -91,6 +97,7 @@ export async function bootNixSystem(opts: {
     snd: opts.snd,
     squashfs,
     stateDisk: opts.stateDisk,
+    ninepRoot: opts.ninepRoot,
     nixCache: useNix && nixCacheBase ? createNixCacheExport(nixCacheBase) : undefined,
   });
 }

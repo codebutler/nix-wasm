@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import { NinePVirtioDevice } from "./ninep-device.ts";
-import { SharedQueues, makeSharedQueues } from "./shared-queues.ts";
+import { SharedQueues, makeSharedQueues, virtioWasmIrq } from "./shared-queues.ts";
+import { CONSOLE_CONFIG_IRQ_BASE, CONSOLE_DEVICES } from "./console-device.ts";
 import { VRING_DESC_F_NEXT, VRING_DESC_F_WRITE } from "./vring.ts";
 
 // Minimal split-vring builder in flat memory (mirrored from blk-device.test.js).
@@ -169,5 +170,72 @@ describe("NinePVirtioDevice", () => {
     expect(vq.usedIdx()).toBe(1);
     expect(vq.usedElem(0).len).toBe(0);
     expect(irqs.length).toBe(1);
+  });
+
+  it("supports extended 9P root devices 16 (linuxroot) and 17 (nixstore) with IRQs 32/33", async () => {
+    // Verify extended device IRQs are disjoint from 8..23 and console config IRQs 24..31
+    expect(virtioWasmIrq(0)).toBe(8);
+    expect(virtioWasmIrq(15)).toBe(23);
+    expect(virtioWasmIrq(16)).toBe(32);
+    expect(virtioWasmIrq(17)).toBe(33);
+    const consoleCfgIrqs = new Set(
+      Array.from({ length: CONSOLE_DEVICES }, (_, i) => CONSOLE_CONFIG_IRQ_BASE + i),
+    );
+    expect(consoleCfgIrqs.has(virtioWasmIrq(16))).toBe(false);
+    expect(consoleCfgIrqs.has(virtioWasmIrq(17))).toBe(false);
+
+    const memory = { buffer: new ArrayBuffer(64 * 1024) };
+    const shared = new SharedQueues(makeSharedQueues());
+    const irqs = [];
+    const reply = new Uint8Array([0x10, 0x20, 0x30]);
+    const dev16 = new NinePVirtioDevice({
+      dev: 16,
+      irq: virtioWasmIrq(16),
+      memory,
+      raiseInterrupt: (cpu, irq) => irqs.push([cpu, irq]),
+      sharedQueues: shared,
+      tag: "linuxroot",
+      cid: 3,
+      server: { handle: () => reply },
+    });
+    const dev17 = new NinePVirtioDevice({
+      dev: 17,
+      irq: virtioWasmIrq(17),
+      memory,
+      raiseInterrupt: (cpu, irq) => irqs.push([cpu, irq]),
+      sharedQueues: shared,
+      tag: "nixstore",
+      cid: 4,
+      server: { handle: () => reply },
+    });
+
+    const cfg16 = new Uint8Array(2 + 9);
+    dev16.configRead(0, cfg16);
+    expect(new TextDecoder().decode(cfg16.subarray(2))).toBe("linuxroot");
+
+    const cfg17 = new Uint8Array(2 + 8);
+    dev17.configRead(0, cfg17);
+    expect(new TextDecoder().decode(cfg17.subarray(2))).toBe("nixstore");
+
+    const vq16 = makeVq(memory, 0x1000, 8);
+    dev16.setupQueue(0, vq16.desc, vq16.avail, vq16.used, vq16.num);
+    new Uint8Array(memory.buffer, 0x4000, 2).set([1, 2]);
+    vq16.setDesc(0, 0x4000, 2, false, 1);
+    vq16.setDesc(1, 0x5000, 64, true, null);
+    vq16.pushAvail(0);
+    await dev16.service(0);
+    expect(irqs).toEqual([[0, 32]]);
+
+    const vq17 = makeVq(memory, 0x2000, 8);
+    dev17.setupQueue(0, vq17.desc, vq17.avail, vq17.used, vq17.num);
+    new Uint8Array(memory.buffer, 0x4100, 2).set([3, 4]);
+    vq17.setDesc(0, 0x4100, 2, false, 1);
+    vq17.setDesc(1, 0x5100, 64, true, null);
+    vq17.pushAvail(0);
+    await dev17.service(0);
+    expect(irqs).toEqual([
+      [0, 32],
+      [0, 33],
+    ]);
   });
 });

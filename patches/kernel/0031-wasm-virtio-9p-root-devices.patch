@@ -1,0 +1,86 @@
+From: nix-wasm <eric@codebutler.com>
+Date: Fri, 11 Dec 2026 00:00:00 -0500
+Subject: [PATCH] virtio_wasm: register linuxroot (16) and nixstore (17) virtio-9p devices
+
+Register two dedicated virtio-9p channels on the wasm virtio transport for
+the 9P-backed Linux guest root (codebutler/pc#2562):
+  - VW_DEV_9P_LINUXROOT = 16 (mount tag "linuxroot", RW cache=none)
+  - VW_DEV_9P_NIXSTORE  = 17 (mount tag "nixstore",  RO cache=loose)
+
+Existing devices 0..15 keep their exact indices and IRQs 8..23, and the 8
+single-port virtio-console config-change IRQs keep 24..31. Extended devices
+(dev_index >= 16) receive used-buffer IRQs starting at
+VIRTIO_WASM_EXT_IRQ_BASE (32), so dev 16 -> IRQ 32 and dev 17 -> IRQ 33 —
+disjoint from both 8..23 and 24..31, and well below NR_IRQS (64).
+
+Existing yoreroot (4) and nixcache (5) channels remain registered so legacy
+ramfs/state-disk/squashfs boots and /mnt/yore mounts continue unchanged.
+
+Part of codebutler/pc#2562. ENGINE_ABI 15.
+---
+ drivers/virtio/virtio_wasm.c | 34 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+--- a/drivers/virtio/virtio_wasm.c	2026-12-11 19:48:39
++++ b/drivers/virtio/virtio_wasm.c	2026-12-11 19:48:39
+@@ -75,6 +75,19 @@
+  * on a VIRTIO_CONSOLE_F_SIZE cols/rows change (terminal resize).
+  */
+ #define VW_CONSOLE_CONFIG_IRQ_BASE	24
++/*
++ * Extended device used-buffer IRQs for dev_index >= 16 (32..47 for dev 16..31),
++ * jumping over the console config-change IRQ block (24..31) while staying well
++ * below NR_IRQS (64). Must match virtioWasmIrq() in runtime/virtio/shared-queues.ts.
++ */
++#define VIRTIO_WASM_EXT_IRQ_BASE	32
++
++static inline int virtio_wasm_irq(u32 dev_index)
++{
++	if (dev_index < 16)
++		return VIRTIO_WASM_IRQ_BASE + (int)dev_index;
++	return VIRTIO_WASM_EXT_IRQ_BASE + (int)(dev_index - 16);
++}
+ 
+ struct virtio_wasm_device {
+ 	struct virtio_device vdev;
+@@ -371,7 +384,7 @@
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	vw->dev = dev_index;
+-	vw->irq = VIRTIO_WASM_IRQ_BASE + dev_index;
++	vw->irq = virtio_wasm_irq(dev_index);
+ 	vw->config_irq = config_irq;
+ 	vw->vdev.dev.release = virtio_wasm_release;
+ 	vw->vdev.config = &virtio_wasm_config_ops;
+@@ -465,6 +478,18 @@
+ 	 */
+ 	VW_DEV_CONSOLE_BASE = 8,
+ #endif
++#if IS_ENABLED(CONFIG_NET_9P_VIRTIO)
++	/*
++	 * Dedicated virtio-9p channels for the 9P-backed Linux guest root
++	 * (codebutler/pc#2562):
++	 *   16 = VW_DEV_9P_LINUXROOT (mount tag "linuxroot", RW cache=none)
++	 *   17 = VW_DEV_9P_NIXSTORE  (mount tag "nixstore",  RO cache=loose)
++	 * Pinned at 16/17 above the 8 consoles (8..15); IRQs 32/33 via
++	 * virtio_wasm_irq(). ENGINE_ABI 15.
++	 */
++	VW_DEV_9P_LINUXROOT = 16,
++	VW_DEV_9P_NIXSTORE = 17,
++#endif
+ 	VW_DEV_COUNT,
+ };
+ 
+@@ -507,6 +532,12 @@
+ 	vw = virtio_wasm_register(VW_DEV_9P_NIXCACHE, VIRTIO_ID_9P);
+ 	if (IS_ERR(vw))
+ 		pr_warn("virtio_wasm: 9p nixcache register failed: %ld\n", PTR_ERR(vw));
++	vw = virtio_wasm_register(VW_DEV_9P_LINUXROOT, VIRTIO_ID_9P);
++	if (IS_ERR(vw))
++		pr_warn("virtio_wasm: 9p linuxroot register failed: %ld\n", PTR_ERR(vw));
++	vw = virtio_wasm_register(VW_DEV_9P_NIXSTORE, VIRTIO_ID_9P);
++	if (IS_ERR(vw))
++		pr_warn("virtio_wasm: 9p nixstore register failed: %ld\n", PTR_ERR(vw));
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_VIRTIO_CONSOLE)

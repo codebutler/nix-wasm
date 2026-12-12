@@ -21,6 +21,8 @@ export async function bootNode(opts = {}) {
     onLog: opts.onLog,
     // #177: RW state disk (/dev/vdb). Passed through for G1/G3 smokes.
     stateDisk: opts.stateDisk,
+    // codebutler/pc#2562: 9P2000.L guest root (`linuxroot` + `nixstore`).
+    ninepRoot: opts.ninepRoot,
     // Issue #10 option 3: the virtio-vsock /Ctl bridge hook. Passed straight
     // through so a smoke can register a host listener (device.listen(port, …))
     // via vsock.onReady(device). Absent for boots that don't exercise vsock.

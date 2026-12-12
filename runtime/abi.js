@@ -109,4 +109,12 @@
 // The old NOMMU image used the catchable host-JS throw path. Shipping either
 // side without the other breaks fork+exec, so the coordinated engine/image
 // rollout requires an exact-match bump.
-export const ENGINE_ABI = 14;
+//
+// 15 (codebutler/pc#2562: 9P-backed Linux guest root): the virtio_wasm device
+// table grew two dedicated virtio-9p channels at host indices 16
+// (VW_DEV_9P_LINUXROOT, tag "linuxroot", IRQ 32) and 17 (VW_DEV_9P_NIXSTORE,
+// tag "nixstore", IRQ 33), SharedQueues expanded MAX_DEVS 16 -> 32, and
+// raiseHostWlIrq gained 64-bit raised_irqs[0] support for IRQs 32..63. An old
+// engine (MAX_DEVS=16, unknown dev 16/17) rejects the new kernel's probe at
+// boot: bump.
+export const ENGINE_ABI = 15;
