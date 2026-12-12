@@ -156,6 +156,12 @@ pkgs.stdenv.mkDerivation {
     # disk (/dev/vdb). Seed squashfs stays at VW_DEV_BLK=3 (/dev/vda).
     # ENGINE_ABI 12.
     ./patches/kernel/0029-wasm-virtio-blk-state-device.patch
+    # codebutler/pc#2562 (9P-backed Linux guest root): dedicated virtio-9p
+    # channels at host indices 16 (VW_DEV_9P_LINUXROOT, tag "linuxroot", RW
+    # cache=none) and 17 (VW_DEV_9P_NIXSTORE, tag "nixstore", RO cache=loose),
+    # with extended used-buffer IRQs 32/33 disjoint from console config IRQs
+    # 24..31. ENGINE_ABI 15.
+    ./patches/kernel/0031-wasm-virtio-9p-root-devices.patch
   ] ++ pkgs.lib.optionals mmu [
     # #128 Track A: the CONFIG_MMU=y software-MMU arch layer (applied last).
     ./patches/kernel/0023-wasm-software-mmu.patch
@@ -238,10 +244,10 @@ pkgs.stdenv.mkDerivation {
     grep -nE 'virtio_wasm_register(_cfg)?\(VW_DEV_' "$vw" || true
 
     # 1) Every non-console device the host serves MUST keep its registration call.
-    for d in VW_DEV_BLK VW_DEV_BLK_STATE VW_DEV_9P_ROOT VW_DEV_9P_NIXCACHE VW_DEV_SND VW_DEV_VSOCK; do
+    for d in VW_DEV_BLK VW_DEV_BLK_STATE VW_DEV_9P_ROOT VW_DEV_9P_NIXCACHE VW_DEV_9P_LINUXROOT VW_DEV_9P_NIXSTORE VW_DEV_SND VW_DEV_VSOCK; do
       grep -q "virtio_wasm_register($d," "$vw" || {
         echo "ERROR: $vw is missing virtio_wasm_register($d, …) — a kernel patch" \
-             "(0017-0020, 0027, 0029) applied with fuzz and dropped a device registration." >&2
+             "(0017-0020, 0027, 0029, 0031) applied with fuzz and dropped a device registration." >&2
         exit 1
       }
     done
@@ -300,7 +306,15 @@ pkgs.stdenv.mkDerivation {
       echo "ERROR: VW_DEV_VSOCK is not pinned to 7 in $vw" >&2; exit 1; }
     grep -qE 'VW_DEV_CONSOLE_BASE[[:space:]]*=[[:space:]]*8,' "$vw" || {
       echo "ERROR: VW_DEV_CONSOLE_BASE is not pinned to 8 in $vw" >&2; exit 1; }
-    echo "virtio_wasm.c device enum + registrations OK (blk/blk-state/9P/snd/vsock/8-console present, order correct)"
+    grep -qE 'VW_DEV_9P_LINUXROOT[[:space:]]*=[[:space:]]*16,' "$vw" || {
+      echo "ERROR: VW_DEV_9P_LINUXROOT is not pinned to 16 in $vw (patch 0031?)" >&2; exit 1; }
+    grep -qE 'VW_DEV_9P_NIXSTORE[[:space:]]*=[[:space:]]*17,' "$vw" || {
+      echo "ERROR: VW_DEV_9P_NIXSTORE is not pinned to 17 in $vw (patch 0031?)" >&2; exit 1; }
+    grep -qE 'VIRTIO_WASM_EXT_IRQ_BASE[[:space:]]+32' "$vw" || {
+      echo "ERROR: VIRTIO_WASM_EXT_IRQ_BASE is not pinned to 32 in $vw (patch 0031?)" >&2; exit 1; }
+    grep -q 'vw->irq = virtio_wasm_irq(dev_index);' "$vw" || {
+      echo "ERROR: virtio_wasm_register_cfg is not using virtio_wasm_irq() in $vw (patch 0031?)" >&2; exit 1; }
+    echo "virtio_wasm.c device enum + registrations OK (blk/blk-state/9P/linuxroot/nixstore/snd/vsock/8-console present, order correct)"
 
     # ---- #179 hardening: a host-REJECTED exec image kills the task, not the kernel ----
     #
@@ -534,6 +548,7 @@ void start_thread(struct pt_regs *regs, unsigned long stack_pointer)'
       `# SAB-ring transport it replaced is gone (#10).` \
       --enable CONFIG_NET --enable CONFIG_NET_9P \
       --enable CONFIG_NET_9P_VIRTIO --enable CONFIG_9P_FS \
+      --enable CONFIG_9P_FS_POSIX_ACL --enable CONFIG_9P_FS_SECURITY \
       --enable CONFIG_DEVTMPFS --enable CONFIG_DEVTMPFS_MOUNT \
       --enable CONFIG_FILE_LOCKING \
       `# The guest's hostname from the first process on (uname -n, the shell` \
@@ -690,6 +705,12 @@ void start_thread(struct pt_regs *regs, unsigned long stack_pointer)'
 
     grep -qxF 'CONFIG_DEFAULT_HOSTNAME="yorenix"' build/.config \
       || { echo "ERROR: CONFIG_DEFAULT_HOSTNAME did not stick" >&2; exit 1; }
+
+    # codebutler/pc#2562: 9P2000.L root + POSIX ACL & security xattrs must stick.
+    for c in NET_9P NET_9P_VIRTIO 9P_FS 9P_FS_POSIX_ACL 9P_FS_SECURITY; do
+      grep -qE "^CONFIG_$c=y" build/.config \
+        || { echo "ERROR: CONFIG_$c did not stick (olddefconfig dropped it)" >&2; exit 1; }
+    done
 
     # #177 G1: writable FS on virtio-blk — EXT2 (mkfs.ext2) + EXT4 must stick.
     grep -qE "^CONFIG_EXT2_FS=y" build/.config \

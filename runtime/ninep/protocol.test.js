@@ -200,3 +200,41 @@ describe("unicode strings", () => {
     expect(m.name).toBe(name);
   });
 });
+
+describe("9P2000.L POSIX root opcodes (Tlink, Txattrcreate)", () => {
+  test("Tlink and Rlink round-trip", () => {
+    expect(roundtrip({ type: P9.Tlink, tag: 4, dfid: 2, fid: 3, name: "hardlink" })).toEqual({
+      type: P9.Tlink,
+      tag: 4,
+      dfid: 2,
+      fid: 3,
+      name: "hardlink",
+    });
+    expect(roundtrip({ type: P9.Rlink, tag: 4 })).toEqual({ type: P9.Rlink, tag: 4 });
+  });
+
+  test("Txattrcreate and Rxattrcreate round-trip", () => {
+    expect(
+      roundtrip({
+        type: P9.Txattrcreate,
+        tag: 5,
+        fid: 7,
+        name: "user.test",
+        attr_size: 12,
+        flags: 1,
+      }),
+    ).toEqual({
+      type: P9.Txattrcreate,
+      tag: 5,
+      fid: 7,
+      name: "user.test",
+      attr_size: 12,
+      flags: 1,
+    });
+    expect(roundtrip({ type: P9.Rxattrcreate, tag: 5 })).toEqual({
+      type: P9.Rxattrcreate,
+      tag: 5,
+    });
+    expect(E.OPNOTSUPP).toBe(95);
+  });
+});

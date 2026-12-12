@@ -22,7 +22,7 @@ import { NinePVirtioDevice } from "./virtio/ninep-device.ts";
 import { ConsoleVirtioDevice, CONSOLE_BASE, CONSOLE_DEVICES } from "./virtio/console-device.ts";
 import { VsockVirtioDevice } from "./virtio/vsock-device.ts";
 import { SndVirtioDevice } from "./virtio/snd-device.ts";
-import { SharedQueues } from "./virtio/shared-queues.ts";
+import { SharedQueues, virtioWasmIrq } from "./virtio/shared-queues.ts";
 import type {
   ExecModuleEntry,
   InitMessage,
@@ -860,7 +860,6 @@ type WorkerInitMessage = InitMessage & {
   /// derives its interrupt-target CPU from the online mask (default {0}) — when
   /// a task blocks (wait_for_completion), CPU 0's idle task runs arch_cpu_idle(),
   /// memory.atomic.wait64's on raised_irqs[0], and dispatches on wake.
-  const VIRTIO_WASM_IRQ_BASE = 8;
   const VW_DEV_WL = 0;
   // #177: RW state disk (/dev/vdb). Reclaims host index 1 from VW_DEV_ECHO.
   const VW_DEV_BLK_STATE = 1;
@@ -888,6 +887,8 @@ type WorkerInitMessage = InitMessage & {
   const VW_DEV_9P = [
     { dev: 4, tag: "yoreroot", cid: 1 }, // VW_DEV_9P_ROOT — Yore VFS export (aname "/")
     { dev: 5, tag: "nixcache", cid: 2 }, // VW_DEV_9P_NIXCACHE — nix binary cache
+    { dev: 16, tag: "linuxroot", cid: 3 }, // VW_DEV_9P_LINUXROOT — 9P guest root (pc#2562, IRQ 32)
+    { dev: 17, tag: "nixstore", cid: 4 }, // VW_DEV_9P_NIXSTORE — RO cache=loose /nix/store (pc#2562, IRQ 33)
   ];
   const ninepVirtioByDev = new Map(VW_DEV_9P.map((d) => [d.dev, d]));
   // Issue #10 (option 2) / #83: virtio-console — the guest's consoles on the
@@ -938,7 +939,7 @@ type WorkerInitMessage = InitMessage & {
     if (!d && vmlinux_exports && virtio_queues) {
       const common: VirtioWasmDeviceOptions & { waylandBridge?: WaylandBridge } = {
         dev: id,
-        irq: VIRTIO_WASM_IRQ_BASE + id,
+        irq: virtioWasmIrq(id),
         memory: kernel_memory(),
         raiseInterrupt: (cpu, irq) => vmlinux().raise_interrupt(cpu, irq),
         onlineCpus: [0], // maxcpus=1

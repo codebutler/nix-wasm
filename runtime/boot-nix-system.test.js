@@ -1,6 +1,13 @@
 // @ts-nocheck
 import { test, expect } from "bun:test";
 import { bootNixSystem } from "./boot-nix-system.ts";
+import {
+  buildNinePRootCmdline,
+  NINEP_ROOT_MOUNT_TAG,
+  NINEP_NIXSTORE_MOUNT_TAG,
+  VW_DEV_9P_LINUXROOT,
+  VW_DEV_9P_NIXSTORE,
+} from "./boot.ts";
 
 test("bytes-mode: vmlinux/initramfs become blob URLs; nixCacheBaseUrl drives the cache", async () => {
   let captured;
@@ -53,4 +60,52 @@ test("nix:false skips squashfs + nixCache", async () => {
   });
   expect(captured.squashfs).toBeUndefined();
   expect(captured.nixCache).toBeUndefined();
+});
+
+test("ninepRoot mode skips automatic base.squashfs fetch and passes ninepRoot through", async () => {
+  let captured;
+  const _bootLinux = async (args) => {
+    captured = args;
+    return {};
+  };
+  const ninepRoot = {
+    root: {},
+    nixStore: {},
+    arch: "wasm32-linux",
+  };
+  await bootNixSystem({
+    vfs: {},
+    baseUrl: "https://x.test/art",
+    ninepRoot,
+    _bootLinux,
+  });
+  expect(captured.squashfs).toBeUndefined();
+  expect(captured.ninepRoot).toBe(ninepRoot);
+  expect(captured.vmlinuxUrl).toBe("https://x.test/art/vmlinux.wasm");
+  expect(captured.initrdUrl).toBe("https://x.test/art/initramfs.cpio.gz");
+});
+
+test("buildNinePRootCmdline matches pc#2562 ninep-boot-plan contract", () => {
+  expect(NINEP_ROOT_MOUNT_TAG).toBe("linuxroot");
+  expect(NINEP_NIXSTORE_MOUNT_TAG).toBe("nixstore");
+  expect(VW_DEV_9P_LINUXROOT).toBe(16);
+  expect(VW_DEV_9P_NIXSTORE).toBe(17);
+
+  const cmdline = buildNinePRootCmdline({
+    host: "yorenix",
+    system: "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-wasm-system",
+  });
+  expect(cmdline).toContain("root=linuxroot");
+  expect(cmdline).toContain("rootfstype=9p");
+  expect(cmdline).toContain("rootflags=trans=virtio,version=9p2000.L,msize=512000,cache=none");
+  expect(cmdline).toContain("yore.root=9p");
+  expect(cmdline).toContain("yore.switch_root=1");
+  expect(cmdline).toContain("yore.arch=wasm32-linux");
+  expect(cmdline).toContain("yore.nixstore=nixstore");
+  expect(cmdline).toContain("yore.nixstore_aname=/nix/store/wasm32-linux");
+  expect(cmdline).toContain(
+    "yore.nixstore_flags=trans=virtio,version=9p2000.L,msize=512000,cache=loose,ro",
+  );
+  expect(cmdline).toContain("yore.host=yorenix");
+  expect(cmdline).toContain("yore.system=/nix/store/0123456789abcdfghijklmnpqrsvwxyz-wasm-system");
 });

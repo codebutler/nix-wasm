@@ -21,7 +21,7 @@ import type { RuntimeWorker } from "./worker-port.ts";
 // arch_cpu_idle's wait64 and can't service a postMessage). It reuses the worker's
 // device model over the shared queue-layout SAB so vring + avail-cursor state stay
 // consistent across the two writers. See wayland_push_in below + kernel patch 0014.
-import { SharedQueues } from "./virtio/shared-queues.ts";
+import { SharedQueues, virtioWasmIrq } from "./virtio/shared-queues.ts";
 import { WlDevice } from "./virtio/wl-device.ts";
 import { NetDevice } from "./virtio/net-device.ts";
 import { NinePVirtioDevice } from "./virtio/ninep-device.ts";
@@ -163,6 +163,14 @@ export interface LinuxOptions {
   initrd: ArrayBuffer | null;
   log: (text: string) => void;
   ninep_server?: NinePServer;
+  /** codebutler/pc#2562: dedicated 9P server for dev 16 ("linuxroot", RW cache=none). */
+  ninep_root_server?: NinePServer;
+  /** Optional explicit cid passed to ninep_root_server.handle() (defaults to 3). */
+  ninep_root_cid?: number;
+  /** codebutler/pc#2562: dedicated 9P server for dev 17 ("nixstore", RO cache=loose). */
+  ninep_nixstore_server?: NinePServer;
+  /** Optional explicit cid passed to ninep_nixstore_server.handle() (defaults to 4). */
+  ninep_nixstore_cid?: number;
   console_sink?: (idx: number, bytes: Uint8Array) => void;
   vsock?: { onReady?: (device: VsockVirtioDevice) => void };
   snd?: { onReady?: (device: SndVirtioDevice) => void };
@@ -207,6 +215,13 @@ export const linux = async ({
   // handle(frame, cid)); the per-connection cid keeps each mount's state
   // isolated. Absent → no virtio-9p host servicing.
   ninep_server,
+  // codebutler/pc#2562: dedicated 9P servers for linuxroot (dev 16, IRQ 32)
+  // and nixstore (dev 17, IRQ 33). May be direct MessagePort adapters or
+  // NinePServer instances; fall back to ninep_server when omitted.
+  ninep_root_server,
+  ninep_root_cid,
+  ninep_nixstore_server,
+  ninep_nixstore_cid,
   // Issue #83: per-console sink for the single-port virtio-console devices' guest
   // output. Each console's main-thread ConsoleVirtioDevice drains its transmitq
   // and calls this as (idx, bytes) — idx = hvc/vtermno index, bytes = Uint8Array.
@@ -348,9 +363,16 @@ export const linux = async ({
   const raiseHostWlIrq = (_cpu: number, irq: number) => {
     if (wlRaisedIrqsAddr == null) return;
     // Re-view each time: memory.grow() detaches the prior ArrayBuffer.
+    // raised_irqs[0].counter is an atomic64_t (64 bits: IRQs 0..63, little-endian).
+    // OR into the low word for irq < 32 or high word (word + 1) for irq 32..63,
+    // and always notify the base address (word) where arch_cpu_idle's wait64 parks.
     const i32 = new Int32Array(memory.buffer);
-    const word = wlRaisedIrqsAddr >>> 2; // counter at offset 0; irq (8) < 32 → low word
-    Atomics.or(i32, word, 1 << irq);
+    const word = wlRaisedIrqsAddr >>> 2;
+    if (irq < 32) {
+      Atomics.or(i32, word, 1 << irq);
+    } else {
+      Atomics.or(i32, word + 1, 1 << (irq - 32));
+    }
     Atomics.notify(i32, word, 1);
   };
   const hostWl = () => {
@@ -393,29 +415,36 @@ export const linux = async ({
     return hostNetDevice;
   };
 
-  // Issue #10: virtio-9p — MAIN-thread devices that service the 9P "requests"
-  // vqs through the shared 9P server. The guest's vq kick lands on a task worker
-  // (which forwards it here as virtio9p_notify); the worker can't run the async
-  // server.handle (the VFS is main-thread-bound), so the host drains the vring,
-  // awaits the reply, writes it back, and raises the completion IRQ via the SAME
-  // raised_irqs self-wake virtio-wl/net use (raiseHostWlIrq) — waking the guest
-  // task parked in p9_client_rpc. dev/cid MUST match kernel-worker's VW_DEV_9P +
-  // kernel patch 0018: 9P_ROOT=dev4/cid1, 9P_NIXCACHE=dev5/cid2.
+  // Issue #10 + codebutler/pc#2562: virtio-9p — MAIN-thread devices that
+  // service the 9P "requests" vqs. dev/cid MUST match kernel-worker's VW_DEV_9P
+  // + kernel patches 0018 & 0031:
+  //   4 = yoreroot  (IRQ 12, cid 1) -> ninep_server
+  //   5 = nixcache  (IRQ 13, cid 2) -> ninep_server
+  //  16 = linuxroot (IRQ 32, cid 3) -> ninep_root_server ?? ninep_server
+  //  17 = nixstore  (IRQ 33, cid 4) -> ninep_nixstore_server ?? ninep_server
   const VW_DEV_9P = [
     { dev: 4, tag: "yoreroot", cid: 1 },
     { dev: 5, tag: "nixcache", cid: 2 },
+    { dev: 16, tag: "linuxroot", cid: ninep_root_cid ?? 3 },
+    { dev: 17, tag: "nixstore", cid: ninep_nixstore_cid ?? 4 },
   ];
   const hostNinePByDev = new Map(VW_DEV_9P.map((d) => [d.dev, d]));
   const hostNinePDevices: Map<number, NinePVirtioDevice> = new Map();
   const hostNineP = (dev: number) => {
     const id = dev >>> 0;
     const spec = hostNinePByDev.get(id);
-    if (!spec || !ninep_server || wlRaisedIrqsAddr == null) return null;
+    const server =
+      id === 16
+        ? (ninep_root_server ?? ninep_server)
+        : id === 17
+          ? (ninep_nixstore_server ?? ninep_server)
+          : ninep_server;
+    if (!spec || !server || wlRaisedIrqsAddr == null) return null;
     let d = hostNinePDevices.get(id);
     if (!d) {
       d = new NinePVirtioDevice({
         dev: id,
-        irq: VIRTIO_WASM_IRQ_BASE + id,
+        irq: virtioWasmIrq(id),
         memory,
         raiseInterrupt: raiseHostWlIrq, // same idle-wake OR/notify path as wl/net
         onlineCpus: [0], // maxcpus=1
@@ -423,7 +452,7 @@ export const linux = async ({
         log,
         tag: spec.tag,
         cid: spec.cid,
-        server: ninep_server,
+        server,
       });
       hostNinePDevices.set(id, d);
     }

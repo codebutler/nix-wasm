@@ -59,6 +59,22 @@ export interface VfsRecord {
   /** Symlink target, for `alias` records. */
   target?: string;
   mime?: string;
+  /** Optional POSIX permission bits (low 12 bits, or full st_mode). */
+  mode?: number;
+  /** Optional POSIX owner uid. */
+  uid?: number;
+  /** Optional POSIX owner gid. */
+  gid?: number;
+  /** Optional POSIX hard-link count. */
+  nlink?: number;
+}
+
+/** Optional POSIX attributes forwarded from 9P Tsetattr. */
+export interface VfsSetattrOptions {
+  mode?: number;
+  uid?: number;
+  gid?: number;
+  modifiedAt?: number;
 }
 
 /** What the server hands to `vfs.write`. */
@@ -100,6 +116,10 @@ export interface NinePVfs {
   remove(path: string): Promise<unknown>;
   move(srcPath: string, dstPath: string): Promise<unknown>;
   openWrite?(path: string, opts: VfsOpenWriteOptions): Promise<VfsWriter>;
+  /** Optional POSIX hard link creation (9P Tlink). */
+  link?(srcPath: string, dstPath: string): Promise<unknown>;
+  /** Optional POSIX metadata update (9P Tsetattr mode/uid/gid/mtime). */
+  setattr?(path: string, attrs: VfsSetattrOptions): Promise<unknown>;
 }
 
 /** An export: a bare VFS, or a VFS rooted at a subpath. */
@@ -149,8 +169,13 @@ const P9_NAMES: Record<number, string> = Object.fromEntries(
 
 // Linux V9FS_MAGIC, reported by Tstatfs.
 const V9FS_MAGIC = 0x01021997;
-// Tsetattr.valid bit for "set size" (truncate).
+// Tsetattr.valid bits (9P2000.L P9_SETATTR_*).
+const SETATTR_MODE = 0x00000001;
+const SETATTR_UID = 0x00000002;
+const SETATTR_GID = 0x00000004;
 const SETATTR_SIZE = 0x00000008;
+const SETATTR_MTIME = 0x00000020;
+const SETATTR_MTIME_SET = 0x00000100;
 // open(2) O_TRUNC flag (Linux value), honored on Tlopen.
 const O_TRUNC = 0x200;
 
@@ -172,6 +197,8 @@ const CODE_TO_ERRNO: Record<string, number> = {
   EROFS: E.ROFS,
   ENOTEMPTY: E.NOTEMPTY,
   ENOSYS: E.NOSYS,
+  EOPNOTSUPP: E.OPNOTSUPP,
+  ENOTSUP: E.OPNOTSUPP,
   ENAMETOOLONG: E.NAMETOOLONG,
 };
 
@@ -339,13 +366,14 @@ export function createNinePServer(opts: NinePServerOptions): NinePServer {
     return rec.type === "folder" ? DT.DIR : rec.type === "alias" ? DT.LNK : DT.REG;
   }
   function modeOf(rec: VfsRecord): number {
+    const typeBits = rec.type === "folder" ? 0o040000 : rec.type === "alias" ? 0o120000 : 0o100000;
+    if (typeof rec.mode === "number") {
+      return typeBits | (rec.mode & 0o7777);
+    }
     if (rec.type === "folder") return 0o040000 | 0o755;
     if (rec.type === "alias") return 0o120000 | 0o777;
-    // Regular files are reported executable (0755). pc's VFS has no per-file
-    // exec bit and chmod is a no-op (Tsetattr below), so without this the
-    // kernel's MAY_EXEC check rejects every file and programs in the VFS can't
-    // be exec'd (`Permission denied`) — the prerequisite for Phase C cb_exec /
-    // the Nix store living under /mnt/yore. Cosmetic only for data files.
+    // Regular files default to executable (0755) when the backend tracks no
+    // per-file mode bits, so programs in plain VFS exports can still be exec'd.
     return 0o100000 | 0o755;
   }
   async function sizeOf(vfs: NinePVfs, rec: VfsRecord): Promise<number> {
@@ -510,9 +538,9 @@ export function createNinePServer(opts: NinePServerOptions): NinePServer {
           valid: GETATTR_BASIC,
           qid: qidOf(rec),
           mode: modeOf(rec),
-          uid,
-          gid,
-          nlink: rec.type === "folder" ? 2 : 1,
+          uid: rec.uid ?? uid,
+          gid: rec.gid ?? gid,
+          nlink: rec.nlink ?? (rec.type === "folder" ? 2 : 1),
           rdev: 0,
           size,
           blksize: 4096,
@@ -535,18 +563,32 @@ export function createNinePServer(opts: NinePServerOptions): NinePServer {
         if (m.valid & SETATTR_SIZE) {
           if (f.writer && m.size <= f.writer.size) {
             await f.writer.truncate(m.size);
-            return { type: P9.Rsetattr };
-          }
-          await closeWriter(f);
-          const rec = await f.vfs.stat(f.path);
-          if (rec && rec.type !== "folder") {
-            const cur = await readBytes(f.vfs, f.path);
-            const out = new Uint8Array(m.size);
-            out.set(cur.subarray(0, Math.min(cur.length, m.size)));
-            await writeBytes(f.vfs, f.path, out);
+          } else {
+            await closeWriter(f);
+            const rec = await f.vfs.stat(f.path);
+            if (rec && rec.type !== "folder") {
+              const cur = await readBytes(f.vfs, f.path);
+              const out = new Uint8Array(m.size);
+              out.set(cur.subarray(0, Math.min(cur.length, m.size)));
+              await writeBytes(f.vfs, f.path, out);
+            }
           }
         }
-        // mode/uid/gid/times are no-ops for the PoC.
+        if (typeof f.vfs.setattr === "function") {
+          const attrs: VfsSetattrOptions = {};
+          if (m.valid & SETATTR_MODE) attrs.mode = m.mode & 0o7777;
+          if (m.valid & SETATTR_UID) attrs.uid = m.uid >>> 0;
+          if (m.valid & SETATTR_GID) attrs.gid = m.gid >>> 0;
+          if (m.valid & SETATTR_MTIME) {
+            attrs.modifiedAt =
+              m.valid & SETATTR_MTIME_SET
+                ? m.mtime_sec * 1000 + Math.floor(m.mtime_nsec / 1_000_000)
+                : Date.now();
+          }
+          if (Object.keys(attrs).length > 0) {
+            await f.vfs.setattr(f.path, attrs);
+          }
+        }
         return { type: P9.Rsetattr };
       }
 
@@ -752,13 +794,27 @@ export function createNinePServer(opts: NinePServerOptions): NinePServer {
         };
       }
 
-      // Txattrwalk: overlayfs probes trusted.overlay.* xattrs on lower files
-      // during lookup. MemVfs has no xattrs, so report every attr absent
-      // (ENODATA) — overlayfs treats that as "not set" and proceeds. Without
-      // this, Txattrwalk falls to the unknown-op path → EINVAL, which overlayfs
-      // treats as fatal, breaking reads through a 9P-lowerdir overlay union.
+      case P9.Tlink: {
+        const d = getFid(cid, m.dfid);
+        const f = getFid(cid, m.fid);
+        if (d.vfs !== f.vfs) throw p9err(E.XDEV);
+        if (typeof d.vfs.link !== "function") throw p9err(E.OPNOTSUPP);
+        await closeWriter(f);
+        await d.vfs.link(f.path, joinName(d.path, m.name));
+        return { type: P9.Rlink };
+      }
+
+      // Txattrwalk: overlayfs and 9p xattr probes ask for extended attributes.
+      // Report absent (ENODATA) on basic VFS backends so callers treat attrs
+      // as unset rather than failing with EINVAL.
       case P9.Txattrwalk:
         throw p9err(E.NODATA);
+
+      // Txattrcreate: when CONFIG_9P_FS_POSIX_ACL / CONFIG_9P_FS_SECURITY are
+      // enabled, the kernel may issue Txattrcreate. Report EOPNOTSUPP cleanly
+      // on basic VFS backends (full xattr support lives in pc's NinePRootServer).
+      case P9.Txattrcreate:
+        throw p9err(E.OPNOTSUPP);
 
       default:
         throw p9err(E.NOSYS);

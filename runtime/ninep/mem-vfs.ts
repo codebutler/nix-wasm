@@ -13,7 +13,7 @@
 // Errors are thrown as `Error` with a `.code` (ENOENT/EEXIST/EROFS/…), matching
 // how the real dispatcher surfaces write-policy violations.
 
-import type { NinePVfs, VfsRecord, VfsWriteRecord } from "./server.ts";
+import type { NinePVfs, VfsRecord, VfsSetattrOptions, VfsWriteRecord } from "./server.ts";
 
 /** Options for a MemVfs. */
 export interface MemVfsOptions {
@@ -36,6 +36,10 @@ interface MemNode {
   bytes?: Uint8Array<ArrayBuffer>;
   target?: string;
   mime?: string;
+  mode?: number;
+  uid?: number;
+  gid?: number;
+  nlink?: number;
 }
 
 function vfsError(code: string, path: string): Error & { code: string } {
@@ -153,6 +157,10 @@ export class MemVfs implements NinePVfs {
       rec.size = node.bytes ? node.bytes.length : 0;
     if (node.type === "alias") rec.target = node.target;
     if (node.mime) rec.mime = node.mime;
+    if (typeof node.mode === "number") rec.mode = node.mode;
+    if (typeof node.uid === "number") rec.uid = node.uid;
+    if (typeof node.gid === "number") rec.gid = node.gid;
+    if (typeof node.nlink === "number") rec.nlink = node.nlink;
     return rec;
   }
 
@@ -265,7 +273,37 @@ export class MemVfs implements NinePVfs {
     // `path` resolved, so its parent exists and is a folder.
     const parent = this._parentFolder(path);
     childrenOf(parent).delete(basename(path));
-    this.nodes.delete(node.id);
+    if (typeof node.nlink === "number" && node.nlink > 1) {
+      node.nlink -= 1;
+      node.modifiedAt = this._tick();
+    } else {
+      this.nodes.delete(node.id);
+    }
+  }
+
+  async link(srcPath: string, dstPath: string): Promise<VfsRecord> {
+    this._assertWritable("link", dstPath);
+    const node = this._resolve(srcPath);
+    if (!node) throw vfsError("ENOENT", srcPath);
+    if (node.type === "folder") throw vfsError("EPERM", srcPath);
+    const dstParent = this._parentFolder(dstPath);
+    const dstName = basename(dstPath);
+    if (childrenOf(dstParent).has(dstName)) throw vfsError("EEXIST", dstPath);
+    node.nlink = (node.nlink ?? 1) + 1;
+    node.modifiedAt = this._tick();
+    childrenOf(dstParent).set(dstName, node.id);
+    return this._record(node, dstPath);
+  }
+
+  async setattr(path: string, attrs: VfsSetattrOptions): Promise<VfsRecord> {
+    this._assertWritable("setattr", path);
+    const node = this._resolve(path);
+    if (!node) throw vfsError("ENOENT", path);
+    if (typeof attrs.mode === "number") node.mode = attrs.mode & 0o7777;
+    if (typeof attrs.uid === "number") node.uid = attrs.uid >>> 0;
+    if (typeof attrs.gid === "number") node.gid = attrs.gid >>> 0;
+    if (typeof attrs.modifiedAt === "number") node.modifiedAt = attrs.modifiedAt;
+    return this._record(node, path);
   }
 
   async move(srcPath: string, dstPath: string): Promise<VfsRecord> {

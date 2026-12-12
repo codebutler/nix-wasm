@@ -153,3 +153,150 @@ export async function createNixStore(
     storePaths,
   };
 }
+
+// Nix store entry directory names: 32 nix-base32 chars, hyphen, non-empty name.
+const STORE_ENTRY_RE = /^[0-9a-df-np-sv-z]{32}-[^/]+$/;
+
+/** Check whether a single path segment looks like a Nix store entry (`<hash>-<name>`). */
+export function isNixStoreEntryName(segment: string): boolean {
+  return STORE_ENTRY_RE.test(segment);
+}
+
+export interface LazyNixStoreOptions {
+  /** Pre-populated store entries keyed by `<hash>-<name>` -> relative files map or tree. */
+  initialEntries?: Record<string, NixPackageFiles | MemSeedTree>;
+  /**
+   * Lazy materialization callback invoked on first lookup miss for a valid
+   * `<hash>-<name>` store entry. Concurrent lookups for the same entry are
+   * coalesced into a single invocation. Return a flat `NixPackageFiles` map or
+   * nested `MemSeedTree` to materialize atomically, or `null` if not found.
+   */
+  materialize?: (entryName: string) => Promise<NixPackageFiles | MemSeedTree | null>;
+}
+
+export interface LazyNixStoreVfs extends NinePVfs {
+  rename(): Promise<never>;
+  isWritablePath(): boolean;
+  /** List of currently materialized `<hash>-<name>` entry names. */
+  materializedEntries(): string[];
+  /** Trigger materialization of a specific `<hash>-<name>` entry directly. */
+  ensureMaterialized(entryName: string): Promise<boolean>;
+}
+
+function isFlatPackageFiles(val: NixPackageFiles | MemSeedTree): val is NixPackageFiles {
+  for (const v of Object.values(val)) {
+    if (v instanceof Uint8Array) return true;
+    return false;
+  }
+  return true;
+}
+
+function insertEntryTree(tree: MemVfs, entryName: string, data: NixPackageFiles | MemSeedTree) {
+  const seed: MemSeedTree = isFlatPackageFiles(data) ? buildTree(data) : data;
+  const populate = (parentPath: string, obj: MemSeedTree) => {
+    for (const [name, val] of Object.entries(obj)) {
+      const path = `${parentPath}/${name}`;
+      if (typeof val === "object" && !(val instanceof Uint8Array)) {
+        tree._mkdirSync(path);
+        populate(path, val);
+      } else {
+        const bytes = val instanceof Uint8Array ? val : enc.encode(String(val));
+        tree._writeSync(path, { type: "file", bytes, mime: "application/octet-stream" });
+      }
+    }
+  };
+  tree._mkdirSync(`/${entryName}`);
+  populate(`/${entryName}`, seed);
+}
+
+/**
+ * Create a read-only 9P VFS rooted directly at `/nix/store` (the `nixstore`
+ * mount target for codebutler/pc#2562) with on-demand lazy materialization and
+ * concurrent-lookup coalescing.
+ */
+export function createLazyNixStore(opts: LazyNixStoreOptions = {}): LazyNixStoreVfs {
+  const tree = new MemVfs();
+  const present = new Set<string>();
+  const inflight = new Map<string, Promise<boolean>>();
+
+  if (opts.initialEntries) {
+    for (const [entryName, data] of Object.entries(opts.initialEntries)) {
+      if (!isNixStoreEntryName(entryName)) {
+        throw new Error(`createLazyNixStore: invalid store entry name "${entryName}"`);
+      }
+      insertEntryTree(tree, entryName, data);
+      present.add(entryName);
+    }
+  }
+
+  function topEntryOf(path: string): string | null {
+    const clean = String(path || "/").replace(/^\/+/, "");
+    if (!clean) return null;
+    const slash = clean.indexOf("/");
+    const seg = slash === -1 ? clean : clean.slice(0, slash);
+    return isNixStoreEntryName(seg) ? seg : null;
+  }
+
+  async function ensureMaterialized(entryName: string): Promise<boolean> {
+    if (!isNixStoreEntryName(entryName)) return false;
+    if (present.has(entryName)) return true;
+    if (!opts.materialize) return false;
+
+    const existing = inflight.get(entryName);
+    if (existing) return existing;
+
+    const task = (async () => {
+      const result = await opts.materialize!(entryName);
+      if (!result) return false;
+      insertEntryTree(tree, entryName, result);
+      present.add(entryName);
+      return true;
+    })();
+    inflight.set(entryName, task);
+    try {
+      return await task;
+    } finally {
+      inflight.delete(entryName);
+    }
+  }
+
+  async function maybeMaterializePath(path: string): Promise<void> {
+    const entry = topEntryOf(path);
+    if (entry && !present.has(entry)) {
+      await ensureMaterialized(entry);
+    }
+  }
+
+  return {
+    async stat(path: string) {
+      await maybeMaterializePath(path);
+      return tree.stat(path);
+    },
+    async list(path: string) {
+      await maybeMaterializePath(path);
+      return tree.list(path);
+    },
+    async readBlob(path: string) {
+      await maybeMaterializePath(path);
+      return tree.readBlob(path);
+    },
+    async write() {
+      throw erofs("write");
+    },
+    async mkdir() {
+      throw erofs("mkdir");
+    },
+    async move() {
+      throw erofs("move");
+    },
+    async rename() {
+      throw erofs("rename");
+    },
+    async remove() {
+      throw erofs("remove");
+    },
+    isWritablePath: () => false,
+    materializedEntries: () => [...present].sort(),
+    ensureMaterialized,
+  };
+}
