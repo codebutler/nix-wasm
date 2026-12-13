@@ -36,15 +36,16 @@ env:
   PREVIEW_BUCKET: nix-wasm-previews
   RCLONE_CONFIG_R2_TYPE: s3
   RCLONE_CONFIG_R2_PROVIDER: Cloudflare
-  RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-  RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-  RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
   RCLONE_CONFIG_R2_ACL: private
 
 jobs:
   teardown:
     if: github.event.action == 'closed'
-    runs-on: namespace-profile-sm
+    runs-on: ubuntu-24.04
+    env:
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
     steps:
       - name: Check provisioning
         id: cfg
@@ -75,16 +76,11 @@ jobs:
     if: >-
       github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    # lg, not md: this job has no `needs:` on nix-wasm.yml (separate workflow,
-    # can't cross-file depend), so on a cold Cachix cache it races nix-wasm.yml's
-    # `toolchain` job to build the SAME from-source guest-clang/kernel — and,
-    # unlike that job, was doing so on the weaker `md` profile. Real CI history
-    # showed this job's "Build + publish preview" step taking 65+ min in exactly
-    # that race, vs. ~2 min once Cachix is warm. Matching nix-wasm.yml's `lg`
-    # profile doesn't remove the race (only cross-workflow coordination would),
-    # but it stops the preview from doing the same expensive build on
-    # meaningfully slower hardware than its sibling.
-    runs-on: namespace-profile-lg
+    runs-on: ubuntu-24.04
+    env:
+      RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      RCLONE_CONFIG_R2_ENDPOINT: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
     # 180 min covers the default MMU preview's steps alone (checkout through
     # "Comment preview link"), same as before the alternate variant was added;
     # the extra 60 is earmarked ENTIRELY for the NOMMU preview step below and
@@ -105,6 +101,23 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+      - name: Free disk space and configure swap
+        if: steps.cfg.outputs.configured == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -z "$(swapon --show --noheadings)" ]; then
+            SWAP_DIR="/"
+            if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
+              SWAP_DIR="/mnt"
+            fi
+            SWAP_FILE="${SWAP_DIR%/}/swapfile"
+            sudo fallocate -l 16G "$SWAP_FILE"
+            sudo chmod 600 "$SWAP_FILE"
+            sudo mkswap "$SWAP_FILE"
+            sudo swapon "$SWAP_FILE"
+          fi
+          df -h / /mnt 2>/dev/null || df -h /
+          swapon --show
       - uses: cachix/install-nix-action@v27
         if: steps.cfg.outputs.configured == 'true'
         with:

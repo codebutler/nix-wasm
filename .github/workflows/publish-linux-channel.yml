@@ -41,32 +41,42 @@ concurrency:
   group: publish-linux-channel
   cancel-in-progress: false
 
-# The ARM64 Lima runner executes x86_64 Nix outputs through Rosetta.
 env:
   NIX_CONFIG: |
     experimental-features = nix-command flakes
-    system = x86_64-linux
-    extra-platforms = x86_64-linux
   NIX_PATH: nixpkgs=channel:nixos-26.05
 
 jobs:
   publish:
-    # Dedicated Lima/Rosetta runner configured for x86_64 Nix: the publish normally
-    # substitutes CI-built paths, but the full image and binary-cache closure
-    # still need substantial disk and RAM. Keep its architecture aligned with
-    # nix-wasm.yml so the provenance gate checks the same store paths.
-    runs-on: [self-hosted, linux, ARM64, nix-wasm]
+    # GitHub-hosted x86_64 runner: the publish normally substitutes CI-built
+    # paths, and disk cleanup + swap give headroom for the full image and
+    # binary-cache closure.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Disk free
-        run: df -h /
+      - name: Free disk space and configure swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          if [ -z "$(swapon --show --noheadings)" ]; then
+            SWAP_DIR="/"
+            if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
+              SWAP_DIR="/mnt"
+            fi
+            SWAP_FILE="${SWAP_DIR%/}/swapfile"
+            sudo fallocate -l 16G "$SWAP_FILE"
+            sudo chmod 600 "$SWAP_FILE"
+            sudo mkswap "$SWAP_FILE"
+            sudo swapon "$SWAP_FILE"
+          fi
+          df -h / /mnt 2>/dev/null || df -h /
+          swapon --show
 
-      # Nix is preinstalled in this isolated VM so its validated x86 store
-      # persists across trusted release jobs. Reinstalling would conflict with
-      # its single-user /nix store.
-      - name: Verify preinstalled x86 Nix
-        run: test "$(nix eval --raw --impure --expr builtins.currentSystem)" = x86_64-linux
+      - uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-26.05
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
       - uses: cachix/cachix-action@v15
         with:
