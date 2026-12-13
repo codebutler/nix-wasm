@@ -27,8 +27,7 @@ concurrency:
 jobs:
   gates:
     name: engine tests + typecheck + lint + format
-    # PRs stay on managed runners; pushes use the dedicated Lima runner.
-    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && '"namespace-profile-sm"' || '["self-hosted","linux","ARM64","nix-wasm"]') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
