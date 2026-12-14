@@ -9,7 +9,7 @@
 #            makeWasm). The catalogs below are GENERATED from these — one attr per
 #            package, named by its real `lib.getName` (no hand-written aliases).
 #
-# REAL-NIXOS MODEL (codebutler/nix-wasm#1): the cache serves package OUTPUTS and
+# REAL-NIXOS MODEL (codebutler/yorenix#1): the cache serves package OUTPUTS and
 # their DERIVER (.drv) closures — exactly like a real machine substituting from
 # cache.nixos.org. The guest never builds. The two install CLIs take DIFFERENT
 # paths through Nix, so there are two catalogs next to the cache:

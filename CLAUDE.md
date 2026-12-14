@@ -569,7 +569,7 @@ substitution needs baked trust anchors") for the failure signature and the
 Remaining: **Phase 5** (CI + binary cache — the design goal below: build on
 x86_64, publish the wasm outputs, guest substitutes; issue #2).
 In-guest installs work like a real NixOS system via BOTH `nix-env -iA` and
-`nix profile install` (codebutler/nix-wasm#1), and crucially the two CLIs take
+`nix profile install` (codebutler/yorenix#1), and crucially the two CLIs take
 DIFFERENT paths through Nix. (1) `substitute = true` in the guest nix.conf
 (`system.nix`): the NEW CLI (`nix profile`/`nix build`) probes for Internet and,
 finding none, sets `useSubstitutes = false` UNLESS overridden — silently disabling

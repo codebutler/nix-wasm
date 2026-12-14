@@ -25,12 +25,12 @@ toolchain it stands on.
 | **in-guest compiler** (`cc`/`c++`, clang-21+lld→wasm, all Nix-built) | ✅ **compiles C & C++ in-browser** (`cc -O2 hello.c && ./hello`) |
 | **in-guest autotools** (`./configure && make && ./prog`) | ✅ **works end-to-end** — forkshell ash is `/bin/sh` |
 | **guest kernel** (`vmlinux.wasm`) | ✅ **nix-built** from the pinned joelseverin/linux wasm port |
-| CI + binary cache (the host-builds-guest-substitutes model) | ⬜ planned — [issue #2](https://github.com/codebutler/nix-wasm/issues/2) |
+| CI + binary cache (the host-builds-guest-substitutes model) | ⬜ planned — [issue #2](https://github.com/codebutler/yorenix/issues/2) |
 
 See **[CLAUDE.md](CLAUDE.md)** for the operating guide and the full record: the
 architecture, current state, hard-won gotchas, and the dead-ends (so they're not
 repeated). Future work is tracked as
-[GitHub issues](https://github.com/codebutler/nix-wasm/issues).
+[GitHub issues](https://github.com/codebutler/yorenix/issues).
 
 ## How to build
 

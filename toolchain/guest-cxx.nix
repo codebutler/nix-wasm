@@ -7,7 +7,7 @@
 # that used to be hand-rolled here lives ONCE in toolchain/wasm-clang-config.nix.
 #
 # Kept as the `guest-cxx` package (its pname feeds the install catalog —
-# `nix-env -iA guest-cxx`, codebutler/nix-wasm#48). `c++ foo.cpp -o foo && ./foo`
+# `nix-env -iA guest-cxx`, codebutler/yorenix#48). `c++ foo.cpp -o foo && ./foo`
 # works as before (std::string/vector/exceptions/iostream), and bare `clang++ …`
 # now works too.
 { pkgs, guestClang, ccSysroot }:
