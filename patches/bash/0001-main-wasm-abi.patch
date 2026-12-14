@@ -9,8 +9,8 @@
 # Extend Bash's existing 2-arg `main` + POSIX `environ` branch (already used
 # with NO_MAIN_ENV_ARG / __OPENNT / __MVS__) to `__wasm__`. Same root cause
 # and portable fix as patches/xserver/0003-stubmain-wasm-abi.patch.
---- a/shell.c
-+++ b/shell.c
+--- shell.c
++++ shell.c
 @@ -101,7 +101,7 @@
  extern int errno;
  #endif

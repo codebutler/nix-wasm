@@ -1,0 +1,35 @@
+# perl-cross's checksize() inspects ELF symbol sizes via `readelf --syms`,
+# which fails on wasm32 object files (not ELF). Fall back to a portable C
+# compile-time sizeof probe when readelf fails or yields no symbol size.
+--- a/cnf/configure_type.sh
++++ b/cnf/configure_type.sh
+@@ -38,13 +38,24 @@
+ 		return
+ 	fi
+ 
+-	if not try_readelf --syms > try.out 2>>$cfglog; then
+-		result 'unknown'
+-		die "Cannot determine sizeof($2), use -D${1}size="
+-		return
++	if try_readelf --syms > try.out 2>>$cfglog; then
++		result=`grep foo try.out | sed -r -e 's/.*: [0-9]+ +//' -e 's/ .*//' -e 's/^0+//g'`
++	else
++		result=''
+ 	fi
+ 
+-	result=`grep foo try.out | sed -r -e 's/.*: [0-9]+ +//' -e 's/ .*//' -e 's/^0+//g'`
++	if [ -z "$result" ]; then
++		for _sz in 1 2 4 8 12 16 24 32 64; do
++			try_start
++			try_includes $3
++			try_add "char foo[sizeof($2) == $_sz ? 1 : -1];"
++			if try_compile; then
++				result="$_sz"
++				break
++			fi
++		done
++	fi
++
+ 	if [ -z "$result" ]; then
+ 		result "unknown"
+ 		die "Cannot determine sizeof($2)"

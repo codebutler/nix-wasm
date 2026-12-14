@@ -164,8 +164,17 @@ in
   # Defining NO_ENV_ARRAY_IN_MAIN switches perlmain.c to 2-arg `main(argc, argv)`
   # + POSIX `environ` (only passed to target wasm32 clang via NIX_CFLAGS_COMPILE;
   # host miniperl uses HOSTCC and is unaffected).
+  #
+  # When cross-compiling via perl-cross, checksize() invokes `readelf --syms`
+  # and byteorder invokes `objdump -j .data` — both assume ELF objects and fail
+  # on wasm32 .o files. Patch checksize() to fall back to a compile-time sizeof
+  # probe and hint wasm32's little-endian 32-bit byteorder (-Dbyteorder=1234).
   perl5 = whenWasm
     (p: p.overrideAttrs (o: {
+      patches = (o.patches or [ ])
+        ++ final.lib.optional isWasmCross ./patches/perl/0001-perl-cross-wasm-sizeof.patch;
+      configureFlags = (o.configureFlags or [ ])
+        ++ final.lib.optional isWasmCross "-Dbyteorder=1234";
       env = (o.env or { }) // {
         NIX_CFLAGS_COMPILE =
           (o.env.NIX_CFLAGS_COMPILE or "") + " -DNO_ENV_ARRAY_IN_MAIN";
