@@ -109,7 +109,13 @@
       wasmNativeSeedBash = forkStdenv.enableForkFor wasmNativeSeedCross.bashNonInteractive;
       wasmNativeSeedMake = forkStdenv.enableForkFor cross.gnumake;
       wasmNativeSeedPerl = forkStdenv.enableForkFor (
-        cross.perl.override { coreutils = wasmBusyboxFork; }
+        (cross.perl.override { coreutils = wasmBusyboxFork; }).overrideAttrs (o: {
+          # perl-cross runs checkfunc d_fork during configurePhase before
+          # forkStdenv's preBuild adds --import-undefined, so d_fork probes
+          # false and pp_sys.c falls back to non-POSIX do_spawn/do_aspawn.
+          # Hint d_fork=define since forkStdenv links muslFork + asyncify.
+          configureFlags = (o.configureFlags or [ ]) ++ [ "-Dd_fork=define" ];
+        })
       );
       wasmNativeSeedPackages = {
         inherit (cross)

@@ -93,7 +93,9 @@ pkgs.runCommand "wasm-nixpkgs-channel" { } ''
     seedBash = forkStdenv.enableForkFor seedCross.bashNonInteractive;
     seedMake = forkStdenv.enableForkFor cross.gnumake;
     seedPerl = forkStdenv.enableForkFor (
-      cross.perl.override { coreutils = bootstrapBusybox; }
+      (cross.perl.override { coreutils = bootstrapBusybox; }).overrideAttrs (o: {
+        configureFlags = (o.configureFlags or [ ]) ++ [ "-Dd_fork=define" ];
+      })
     );
     seedPackages = {
       inherit (cross)
