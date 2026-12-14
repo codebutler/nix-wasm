@@ -91,12 +91,19 @@ pkgs.runCommand "wasm-nixpkgs-channel" { } ''
       inherit pkgs cross muslFork;
     };
     seedBash = forkStdenv.enableForkFor seedCross.bashNonInteractive;
-    seedMake = forkStdenv.enableForkFor seedCross.gnumake;
+    seedMake = forkStdenv.enableForkFor cross.gnumake;
+    seedPerl = forkStdenv.enableForkFor (
+      cross.perl.override { coreutils = bootstrapBusybox; }
+    );
     seedPackages = {
-      inherit (seedCross)
-        gettext libiconv libidn2 libintl libuuid lzip nukeReferences openssl
-        pcre2 perl zlib;
-      pkg-config = seedCross.pkg-config-unwrapped;
+      inherit (cross)
+        gettext libiconv libidn2 libintl libuuid lzip openssl pcre2 zlib;
+      pkg-config = cross.pkg-config-unwrapped;
+      perl = seedPerl;
+      nukeReferences = cross.nukeReferences.override {
+        perl = seedPerl;
+        shell = seedBash;
+      };
     };
     busyboxKernelHeaders = import ./userspace/busybox-kernel-headers.nix {
       inherit pkgs kernelHeaders;

@@ -1,0 +1,36 @@
+# wasm32 ABI fix: clang's wasm32 target only canonicalizes the two ISO C `main`
+# signatures — `main(void)` → `__main_void` and `main(int, char**)` →
+# `__main_argc_argv` (which musl crt1.o's weak 2-arg `main` forwards to).
+# GNU Make's 3-arg `main(int argc, char **argv, char **envp)` stays compiled
+# under the literal symbol `main` with signature `(i32, i32, i32) -> i32`,
+# mismatching crt1.o's `(i32, i32) -> i32` `main` and leaving crt1.o's
+# `__main_argc_argv` reference unresolved.
+#
+# Extend GNU Make's existing 2-arg `main` + POSIX `environ` branch (already
+# used on MK_OS_ZOS) to `__wasm__`. Same root cause and portable fix as
+# patches/xserver/0003-stubmain-wasm-abi.patch.
+--- a/src/main.c
++++ b/src/main.c
+@@ -1164,11 +1164,11 @@
+     }
+ }
+ 
+-#ifdef MK_OS_ZOS
++#if defined(MK_OS_ZOS) || defined(__wasm__)
+ extern char **environ;
+ #endif
+ 
+-#if defined(_AMIGA) || defined(MK_OS_ZOS)
++#if defined(_AMIGA) || defined(MK_OS_ZOS) || defined(__wasm__)
+ int
+ main (int argc, char **argv)
+ #else
+@@ -1486,7 +1486,7 @@
+      done before $(MAKE) is figured out so its definitions will not be
+      from the environment.  */
+ 
+-#ifdef MK_OS_ZOS
++#if defined(MK_OS_ZOS) || defined(__wasm__)
+   char **envp = environ;
+ #endif
+ 

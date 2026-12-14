@@ -1,0 +1,40 @@
+# wasm32 ABI fix: clang's wasm32 target only canonicalizes the two ISO C `main`
+# signatures — `main(void)` → `__main_void` and `main(int, char**)` →
+# `__main_argc_argv` (which musl crt1.o's weak 2-arg `main` forwards to).
+# Bash's 3-arg `main(int argc, char **argv, char **env)` stays compiled under
+# the literal symbol `main` with signature `(i32, i32, i32) -> i32`,
+# mismatching crt1.o's `(i32, i32) -> i32` `main` and leaving crt1.o's
+# `__main_argc_argv` reference unresolved.
+#
+# Extend Bash's existing 2-arg `main` + POSIX `environ` branch (already used
+# with NO_MAIN_ENV_ARG / __OPENNT / __MVS__) to `__wasm__`. Same root cause
+# and portable fix as patches/xserver/0003-stubmain-wasm-abi.patch.
+--- a/shell.c
++++ b/shell.c
+@@ -101,7 +101,7 @@
+ extern int errno;
+ #endif
+ 
+-#if defined (NO_MAIN_ENV_ARG)
++#if defined (NO_MAIN_ENV_ARG) || defined (__wasm__)
+ extern char **environ;	/* used if no third argument to main() */
+ #endif
+ 
+@@ -365,7 +365,7 @@
+ }
+ #endif /* __CYGWIN__ */
+ 
+-#if defined (NO_MAIN_ENV_ARG)
++#if defined (NO_MAIN_ENV_ARG) || defined (__wasm__)
+ /* systems without third argument to main() */
+ int
+ main (int argc, char **argv)
+@@ -381,7 +381,7 @@
+ #endif
+   volatile int locally_skip_execution;
+   volatile int arg_index, top_level_arg_index;
+-#if defined (__OPENNT) || defined (__MVS__)
++#if defined (__OPENNT) || defined (__MVS__) || defined (__wasm__)
+   char **env;
+ 
+   env = environ;

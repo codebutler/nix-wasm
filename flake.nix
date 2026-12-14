@@ -107,22 +107,28 @@
         ];
       };
       wasmNativeSeedBash = forkStdenv.enableForkFor wasmNativeSeedCross.bashNonInteractive;
-      wasmNativeSeedMake = forkStdenv.enableForkFor wasmNativeSeedCross.gnumake;
+      wasmNativeSeedMake = forkStdenv.enableForkFor cross.gnumake;
+      wasmNativeSeedPerl = forkStdenv.enableForkFor (
+        cross.perl.override { coreutils = wasmBusyboxFork; }
+      );
       wasmNativeSeedPackages = {
-        inherit (wasmNativeSeedCross)
+        inherit (cross)
           gettext
           libiconv
           libidn2
           libintl
           libuuid
           lzip
-          nukeReferences
           openssl
           pcre2
-          perl
           zlib
           ;
-        pkg-config = wasmNativeSeedCross.pkg-config-unwrapped;
+        pkg-config = cross.pkg-config-unwrapped;
+        perl = wasmNativeSeedPerl;
+        nukeReferences = cross.nukeReferences.override {
+          perl = wasmNativeSeedPerl;
+          shell = wasmNativeSeedBash;
+        };
       };
       wasmNativeCC = import ./toolchain/native-bootstrap-cc.nix {
         inherit pkgs guestClang ccSysroot;
