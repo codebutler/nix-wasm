@@ -107,7 +107,7 @@ in
             # Only transform real wasm executables. Packages commonly install
             # shell scripts and symlinks beside their binary; feeding either to
             # wasm-opt used to hide failures behind `|| true`.
-            if [ -f "$f" ] && [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "0061736d" ]; then
+            if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "0061736d" ]; then
               fork_asyncify "$f"
               python3 ${../scripts/wasm-check-imports.py} \
                 "$f" ${allowUndefined} capture_stack

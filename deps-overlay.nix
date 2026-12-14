@@ -172,6 +172,7 @@ in
   perl5 = whenWasm
     (p: p.overrideAttrs (o: {
       patches = (o.patches or [ ])
+        ++ [ ./patches/perl/0002-static-re-top-symbols.patch ]
         ++ final.lib.optional isWasmCross ./patches/perl/0001-perl-cross-wasm-sizeof.patch;
       configureFlags = (o.configureFlags or [ ])
         ++ final.lib.optional isWasmCross "-Dbyteorder=1234";
