@@ -8,7 +8,7 @@ self-hosted, linux, ARM64, nix-wasm
 ```
 
 Register a dedicated **ARM64 Linux Lima VM with VZ Rosetta enabled** for
-`codebutler/nix-wasm` with the custom `nix-wasm` label. Nix is explicitly
+`codebutler/yorenix` with the custom `nix-wasm` label. Nix is explicitly
 configured for `x86_64-linux` in the workflows: Rosetta executes the x86 build
 tools, and the resulting derivation and store paths match the x86 release cache.
 The active pc runner remains a separate VM. Give this VM as much RAM and disk as

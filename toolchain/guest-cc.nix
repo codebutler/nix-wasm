@@ -8,7 +8,7 @@
 # lives ONCE in toolchain/wasm-clang-config.nix.
 #
 # Kept as the `guest-cc` package (its pname feeds the generated install catalog —
-# `nix-env -iA guest-cc`, codebutler/nix-wasm#48) so the in-guest UX is unchanged;
+# `nix-env -iA guest-cc`, codebutler/yorenix#48) so the in-guest UX is unchanged;
 # `cc hello.c -o hello && ./hello` works exactly as before, and bare `clang
 # hello.c` now works too (the point of #3).
 { pkgs, guestClang, ccSysroot }:

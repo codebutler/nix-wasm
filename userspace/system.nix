@@ -337,7 +337,7 @@ let
           "nix-wasm.cachix.org-1:UlXbCihIfmQnzcyTQuRutvD0IPVVoHHAoIamxBJZUb0="
         ];
         nix.settings.require-sigs = lib.mkForce true;
-        # Force `substitute` ON explicitly (codebutler/nix-wasm#1). The NEW nix CLI
+        # Force `substitute` ON explicitly (codebutler/yorenix#1). The NEW nix CLI
         # (`nix profile`, `nix build`, …) probes for Internet in src/nix/main.cc and,
         # if it reads no connectivity, sets `useSubstitutes = false` UNLESS it was
         # explicitly overridden — which would silently disable ALL substitution.
@@ -347,7 +347,7 @@ let
         # always-allow-substitutes below).
         nix.settings.substitute = true;
         # Substitute even derivations marked `allowSubstitutes = false`
-        # (codebutler/nix-wasm#1 follow-up). nixpkgs' TRIVIAL builders —
+        # (codebutler/yorenix#1 follow-up). nixpkgs' TRIVIAL builders —
         # `runCommand` / `writeShellScriptBin` / `writeText`, which is what
         # `guest-cc` / `guest-cxx` are — set `allowSubstitutes = false` +
         # `preferLocalBuild = true`: on a normal machine rebuilding a tiny wrapper

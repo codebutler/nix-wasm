@@ -37,6 +37,12 @@ let
   # set these tools must be real guest packages and buildPackages == final.
   whenWasmCross = f: p: if isWasmCross then f p else p;
 
+  patchBashMain = p: p.overrideAttrs (o: {
+    patches = (o.patches or [ ]) ++ [
+      ./patches/bash/0001-main-wasm-abi.patch
+    ];
+  });
+
   # gobject/GTK fpcast-emu seam; its `hook` rides gtk3's propagation (below).
   fpcast = import ./userspace/fpcast-emu.nix { cross = final; };
 
@@ -116,9 +122,13 @@ in
   # or aren't used by nix.wasm at all). Point the shell machinery at the native
   # bash. A guest shell, when needed, is a separate user package.
   bash =
-    if isWasmCross && !exposeGuestBuildTools then final.buildPackages.bash else prev.bash;
+    if isWasmCross && !exposeGuestBuildTools then final.buildPackages.bash
+    else if isWasm then patchBashMain prev.bash
+    else prev.bash;
   bashNonInteractive =
-    if isWasmCross && !exposeGuestBuildTools then final.buildPackages.bashNonInteractive else prev.bashNonInteractive;
+    if isWasmCross && !exposeGuestBuildTools then final.buildPackages.bashNonInteractive
+    else if isWasm then patchBashMain prev.bashNonInteractive
+    else prev.bashNonInteractive;
   # gnugrep gets cross-built for wasm because zstd's zstdgrep wrapper script
   # substitutes a grep path; the wasm build fails (gnulib's sigsegv/stackvma has
   # no wasm support) and we don't need a guest grep for these build-time scripts.
@@ -132,6 +142,77 @@ in
     else prev.runtimeShell;
 
   # --- per-package NON-static cross fixes -------------------------------------
+
+  # GNU Make's src/main.c defines the 3-arg POSIX extension `main(argc, argv, envp)`
+  # except on _AMIGA / MK_OS_ZOS. Clang's wasm32 ABI only canonicalizes 0-arg
+  # (`__main_void`) and 2-arg (`__main_argc_argv`) `main`; a 3-arg definition
+  # stays literal `main` with signature `(i32, i32, i32) -> i32`, mismatching
+  # musl crt1.o's weak 2-arg `main` and leaving crt1's `__main_argc_argv`
+  # reference unresolved. Extend the existing 2-arg `main` + `environ` branch
+  # to `__wasm__` (same ABI fix as patches/xserver/0003-stubmain-wasm-abi.patch).
+  gnumake = whenWasm
+    (p: p.overrideAttrs (o: {
+      patches = (o.patches or [ ]) ++ [
+        ./patches/gnumake/0001-main-wasm-abi.patch
+      ];
+    }))
+    prev.gnumake;
+
+  # Perl's miniperlmain.c / ExtUtils::Miniperl (perlmain.c) default to 3-arg
+  # `main(int argc, char **argv, char **env)` unless NO_ENV_ARRAY_IN_MAIN is
+  # defined — the same clang wasm32 3-arg `main` ABI mismatch as gnumake/bash.
+  # Defining NO_ENV_ARRAY_IN_MAIN switches perlmain.c to 2-arg `main(argc, argv)`
+  # + POSIX `environ` (only passed to target wasm32 clang via NIX_CFLAGS_COMPILE;
+  # host miniperl uses HOSTCC and is unaffected).
+  #
+  # When cross-compiling via perl-cross, checksize() invokes `readelf --syms`
+  # and byteorder invokes `objdump -j .data` — both assume ELF objects and fail
+  # on wasm32 .o files. Patch checksize() to fall back to a compile-time sizeof
+  # probe and hint wasm32's little-endian 32-bit byteorder (-Dbyteorder=1234).
+  perl5 = whenWasm
+    (p: p.overrideAttrs (o: {
+      patches = (o.patches or [ ])
+        ++ [ ./patches/perl/0002-static-re-top-symbols.patch ]
+        ++ final.lib.optional isWasmCross ./patches/perl/0001-perl-cross-wasm-sizeof.patch;
+      configureFlags = (o.configureFlags or [ ])
+        ++ final.lib.optional isWasmCross "-Dbyteorder=1234";
+      env = (o.env or { }) // {
+        NIX_CFLAGS_COMPILE =
+          (o.env.NIX_CFLAGS_COMPILE or "") + " -DNO_ENV_ARRAY_IN_MAIN";
+      };
+    }))
+    prev.perl5;
+
+  # libuuid (= util-linuxMinimal in nixpkgs): only the static libuuid library +
+  # uuid/uuid.h + uuid.pc are needed on wasm (wget uses it for WARC UUIDs).
+  # Building all of util-linuxMinimal compiles Linux admin binaries (switch_root,
+  # sulogin, mount, …) that call fork() without asyncify and fail the no-undef
+  # contract on capture_stack. Keep pname = "util-linux-minimal" so glib/libsm's
+  # buildInputs filters keep matching.
+  libuuid = whenWasm
+    (p: (p.override {
+      capabilitiesSupport = false;
+      writeSupport = false;
+      shadowSupport = false;
+    }).overrideAttrs (o: {
+      outputs = [ "out" "dev" "lib" ];
+      configureFlags = (o.configureFlags or [ ]) ++ [
+        "--disable-all-programs"
+        "--enable-libuuid"
+        "--without-python"
+        "--without-readline"
+        "--without-udev"
+      ];
+      makeFlags = [
+        "usrbin_execdir=${placeholder "out"}/bin"
+        "usrlib_execdir=${placeholder "lib"}/lib"
+        "usrsbin_execdir=${placeholder "out"}/sbin"
+      ];
+      postInstall = ''
+        mkdir -p "$out"
+      '';
+    }))
+    prev.libuuid;
 
   # pkg-config 0.29.2 bundles an old glib (~2.40 era) via --with-internal-glib.
   # That bundled glib's gspawn.c, gtestutils.c, and gbacktrace.c reference fork().
