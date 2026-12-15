@@ -71,6 +71,8 @@ export function buildNinePRootCmdline(options: BuildNinePRootCmdlineOptions = {}
 
   const tokens = [
     "maxcpus=1",
+    "rcupdate.rcu_expedited=1",
+    "mitigations=off",
     "console=hvc",
     "console=ttyS0",
     `init=${options.init ?? "/sbin/init"}`,
@@ -140,8 +142,16 @@ export const HVC_CONSOLES = CONSOLE_DEVICES;
 // hvc_wasm line. That device registers its console SYNCHRONOUSLY at probe (before
 // init), so hvc0 exists when PID 1 opens /dev/console; early printk before the
 // virtio probe is buffered by the kernel log and flushed once hvc0 registers.
+// #260 kernel boot tunings (applied here and in buildNinePRootCmdline):
+// - `rcupdate.rcu_expedited=1`: arch/wasm selects CONFIG_SMP (TREE_RCU) +
+//   CONFIG_NO_HZ_FULL, so after rcu_end_inkernel_boot() normal synchronize_rcu()
+//   waits multi-jiffy grace periods (12-42 ms per DHCP/netdev/mount teardown)
+//   even on our single online CPU. Expedited RCU completes immediately.
+// - `mitigations=off`: arch/wasm inherits CONFIG_CPU_MITIGATIONS=y from
+//   arch/Kconfig; speculative-execution mitigations do nothing on Wasm, so turn
+//   them off cleanly at early_param("mitigations").
 const DEFAULT_CMDLINE =
-  "maxcpus=1 root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0";
+  "maxcpus=1 rcupdate.rcu_expedited=1 mitigations=off root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0";
 
 const enc = new TextEncoder();
 

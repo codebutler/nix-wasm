@@ -150,7 +150,7 @@ exit 0
 
   test("legacy ramfs cmdline does not activate 9P root (preserves fallback path)", () => {
     const res = runNinepBootstrap(
-      "maxcpus=1 root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0",
+      "maxcpus=1 rcupdate.rcu_expedited=1 mitigations=off root=/dev/ram0 rootfstype=ramfs init=/init console=hvc console=ttyS0",
     );
     expect(res.status).toBe(1);
     expect(existsSync(mountLog)).toBe(false);
@@ -159,7 +159,7 @@ exit 0
 
   test("cold empty 9P root seeds binaries, mounts nixstore + virtual fs, and runs switch_root", () => {
     const cmdline =
-      "maxcpus=1 console=hvc console=ttyS0 init=/sbin/init root=linuxroot rootfstype=9p " +
+      "maxcpus=1 rcupdate.rcu_expedited=1 mitigations=off console=hvc console=ttyS0 init=/sbin/init root=linuxroot rootfstype=9p " +
       "rootflags=trans=virtio,version=9p2000.L,msize=512000,cache=none rw " +
       "yore.root=9p yore.switch_root=1 yore.arch=wasm32-linux " +
       "yore.nixstore=nixstore yore.nixstore_aname=/nix/store/wasm32-linux " +

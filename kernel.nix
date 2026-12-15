@@ -697,6 +697,19 @@ void start_thread(struct pt_regs *regs, unsigned long stack_pointer)'
     grep -qE '^CONFIG_BOOT_MEM_PAGES=(0x7[Ff][Ff][Ff]|32767)$' build/.config \
       || { echo "ERROR: CONFIG_BOOT_MEM_PAGES must remain 0x7FFF" >&2; exit 1; }
 
+    # #260: keep 100 Hz timer tick (arch/wasm defaults CONFIG_HZ=100 and does
+    # not source kernel/Kconfig.hz; guard against an upstream change flipping to
+    # Kconfig.hz's 250 Hz default, which trynix measured ~8.5% slower).
+    grep -qE '^CONFIG_HZ=100$' build/.config \
+      || { echo "ERROR: CONFIG_HZ must remain 100 (#260)" >&2; exit 1; }
+
+    # #260: Netfilter conntrack stays disabled (0 bytes of hash table RAM).
+    # If CONFIG_NF_CONNTRACK is ever enabled, cap hashsize=1024 (~512 KiB saved).
+    if grep -qE '^CONFIG_NF_CONNTRACK=[ym]$' build/.config; then
+      echo "ERROR: CONFIG_NF_CONNTRACK is unexpectedly enabled (#260)" >&2
+      exit 1
+    fi
+
     # Issue #145: a silently-dropped CONFIG_SND_VIRTIO would ship a kernel with
     # no sound card and nothing would fail until the snd smoke — fail here.
     grep -qE "^CONFIG_SND_VIRTIO=y" build/.config \
