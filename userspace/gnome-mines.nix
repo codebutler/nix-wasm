@@ -10,10 +10,9 @@
 # pinned for another app, mines can bump to rejoin 3.22.
 #
 # GSettings schema (org.gnome.mines) is compiled centrally in gtk-assets.nix.
-{ cross, pkgs, fpcast ? import ./fpcast-emu.nix { inherit cross; } }:
+{ cross, pkgs }:
 cross.stdenv.mkDerivation {
   pname = "gnome-mines";
-  dontFpcastEmu = true; # does its own dynsym+fpcast in postFixup below
   version = "3.16.1";
 
   src = pkgs.fetchurl {
@@ -29,7 +28,6 @@ cross.stdenv.mkDerivation {
     # native libxml-2.0.pc would shadow the cross one; the gcalctool trap)
     cross.buildPackages.gettext # msgfmt for po/
     cross.buildPackages.python3 # wasm-dynsym-inject.py
-    fpcast.binaryen
   ];
   buildInputs = [
     cross.gtk3
@@ -92,16 +90,12 @@ cross.stdenv.mkDerivation {
   '';
 
   postFixup = ''
-    ${fpcast.shellFn}
-    # dynsym-inject BEFORE fpcast, then the standard indirect-call cast fix —
-    # the uniform GTK-binary recipe (galculator/gcalctool). dynsym keeps any
-    # GModule-resolved symbol (Vala signal plumbing) dlsym-able.
+    # dynsym-inject runs here in postFixup BEFORE gtk3's propagated fpcast.hook
+    # runs in postFixupHooks — keeping any GModule-resolved symbol (Vala signal
+    # plumbing) dlsym-able while auto-fpcast thunks $out/bin/gnome-mines next.
     python3 ${../scripts/wasm-dynsym-inject.py} \
       "$out/bin/gnome-mines" "$out/bin/gnome-mines.dynsym"
     mv "$out/bin/gnome-mines.dynsym" "$out/bin/gnome-mines"
-    fpcast_emu "$out/bin/gnome-mines" "$out/bin/gnome-mines.fpcast"
-    mv "$out/bin/gnome-mines.fpcast" "$out/bin/gnome-mines"
-    chmod +x "$out/bin/gnome-mines"
     # Leaf app: drop the propagated -dev closure metadata (the #43 lesson).
     rm -rf "$out/nix-support"
   '';

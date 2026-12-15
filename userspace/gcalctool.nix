@@ -32,10 +32,9 @@
 # (one gschemas.compiled for the whole profile — per-package compiled files
 # would collide in the profile symlink merge). Any gschemas.compiled this
 # package's `make install` emits is deleted in postInstall for that reason.
-{ cross, pkgs, fpcast ? import ./fpcast-emu.nix { inherit cross; } }:
+{ cross, pkgs }:
 cross.stdenv.mkDerivation {
   pname = "gcalctool";
-  dontFpcastEmu = true; # does its own dynsym+fpcast in postFixup below
   version = "6.6.2";
 
   src = pkgs.fetchurl {
@@ -52,7 +51,6 @@ cross.stdenv.mkDerivation {
     # pkg-config path ahead of the cross one (see the glib note below).
     cross.buildPackages.gettext # msgfmt for po/
     cross.buildPackages.python3 # wasm-dynsym-inject.py
-    fpcast.binaryen
   ];
   buildInputs = [ cross.gtk3 cross.glib cross.libxml2 ];
 
@@ -98,21 +96,13 @@ cross.stdenv.mkDerivation {
   '';
 
   postFixup = ''
-    ${fpcast.shellFn}
-    # GUI binary: dynsym-inject BEFORE fpcast (userspace/dynsym.nix) so every
-    # export gets an elem slot + cb.dynsym entry — gtk_builder_connect_signals'
-    # dlsym lookups resolve the .ui handler names to canonical-thunk indices.
+    # GUI binary: dynsym-inject runs here in postFixup BEFORE gtk3's propagated
+    # fpcast.hook runs in postFixupHooks (nixpkgs stdenv setup.sh), so every
+    # export gets an elem slot + cb.dynsym entry first and auto-fpcast then
+    # thunks both $out/bin/gcalctool and $out/bin/gcalccmd in place (#130/#158).
     python3 ${../scripts/wasm-dynsym-inject.py} \
       "$out/bin/gcalctool" "$out/bin/gcalctool.dynsym"
     mv "$out/bin/gcalctool.dynsym" "$out/bin/gcalctool"
-    fpcast_emu "$out/bin/gcalctool" "$out/bin/gcalctool.fpcast"
-    mv "$out/bin/gcalctool.fpcast" "$out/bin/gcalctool"
-    chmod +x "$out/bin/gcalctool"
-    # Console binary: gobject casts too (GObject-based MathEquation), no dynsym
-    # needed (no GtkBuilder autoconnect).
-    fpcast_emu "$out/bin/gcalccmd" "$out/bin/gcalccmd.fpcast"
-    mv "$out/bin/gcalccmd.fpcast" "$out/bin/gcalccmd"
-    chmod +x "$out/bin/gcalccmd"
     # Leaf app: drop the propagated -dev closure metadata (the #43 lesson —
     # it drags the whole X11/-dev tree into the served store).
     rm -rf "$out/nix-support"

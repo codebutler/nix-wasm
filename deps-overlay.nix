@@ -31,6 +31,7 @@ final: prev:
 let
   isWasm = prev.stdenv.hostPlatform.isWasm or false;
   isWasmCross = isWasm && !(prev.stdenv.buildPlatform.isWasm or false);
+  isWasmTarget = prev.stdenv.targetPlatform.isWasm or false;
   # Apply f only in the wasm cross set; leave native packages untouched (cached).
   whenWasm = f: p: if isWasm then f p else p;
   # Apply build-host redirects only while cross compiling. In the native wasm
@@ -1394,15 +1395,12 @@ in
   # --- galculator: the headline GTK3 app (M4) ---------------------------------
   # galculator is gobject/GTK → its binary has the same C function-pointer casts
   # every GTK binary does (e.g. GObject class_init), which strict wasm call_indirect
-  # rejects. Apply the binaryen --fpcast-emu post-link pass (the shared seam, see
-  # userspace/fpcast-emu.nix + the M3a/M3b learnings) to the installed binary. GTK is
-  # C (no -fwasm-exceptions) so the base feature set suffices. isWasm-guarded so
-  # native galculator is untouched.
+  # rejects. gtk3's propagated fpcast.hook applies --fpcast-emu automatically in
+  # postFixupHooks AFTER our postFixup runs dynsym-inject (#158). isWasm-guarded
+  # so native galculator is untouched.
   galculator = whenWasm
     (p: p.overrideAttrs (o: {
-      dontFpcastEmu = true; # does its own dynsym+fpcast in postFixup (below)
       nativeBuildInputs = (o.nativeBuildInputs or [ ]) ++ [
-        final.buildPackages.binaryen
         final.buildPackages.python3 # dynsym-inject (below)
       ];
       # M4 proof: a --selftest source patch that loads the real .ui files from
@@ -1429,22 +1427,14 @@ in
       postFixup = (o.postFixup or "") + ''
         if [ -f "$out/bin/galculator" ]; then
           # dynsym-inject BEFORE fpcast (#126 Track C / #130, userspace/dynsym.nix):
-          # every exported function gets an elem slot + a cb.dynsym map entry, so
-          # the later fpcast pass thunks them and the runtime loader's dlsym can
-          # resolve GtkBuilder's .ui signal-handler names to canonical-thunk table
-          # indices — gtk_builder_connect_signals(NULL) works through the REAL
+          # postFixup runs before postFixupHooks (nixpkgs stdenv setup.sh), so
+          # every exported function gets an elem slot + cb.dynsym map entry here
+          # and gtk3's propagated auto-fpcast hook (fpcast.hook) thunks them next —
+          # gtk_builder_connect_signals(NULL) works through the REAL
           # GModule/dlopen(NULL)/dlsym path, no add_callback_symbol registry.
           python3 ${./scripts/wasm-dynsym-inject.py} \
             "$out/bin/galculator" "$out/bin/galculator.dynsym"
           mv "$out/bin/galculator.dynsym" "$out/bin/galculator"
-          wasm-opt \
-            --enable-threads --enable-bulk-memory --enable-mutable-globals \
-            --enable-nontrapping-float-to-int --enable-sign-ext \
-            --enable-reference-types --enable-multivalue \
-            -pa max-func-params@128 --fpcast-emu \
-            "$out/bin/galculator" -o "$out/bin/galculator.fpcast"
-          mv "$out/bin/galculator.fpcast" "$out/bin/galculator"
-          chmod +x "$out/bin/galculator"
         fi
         # Cut the DEAD propagated-build-input chain (issue #43). galculator's
         # $out/nix-support/propagated-build-inputs records gtk+3-dev, which itself
@@ -1487,8 +1477,76 @@ in
     else
       prev.gcalctool or null;
 
+  # --- wrapGAppsHook3 / wrapGAppsNoGuiHook: no binary wrapping on wasm -------
+  # Stock nixpkgs GTK apps (gcolor3, ...) put wrapGAppsHook3 in nativeBuildInputs.
+  # wrapGAppsHook runs wrapProgram (makeBinaryWrapper) in fixupOutputHooks, which
+  # moves $out/bin/<app> to .<app>-wrapped and compiles an exec wrapper injecting
+  # host/dev GDK_PIXBUF_MODULE_FILE and XDG_DATA_DIRS — hiding the real wasm
+  # binary at a dotfile that gtk3's auto-fpcast hook (`for exe in "$outDir"/*`)
+  # misses completely. Keep the hook's propagated nativeBuildInputs (native gtk3
+  # provides gtk-update-icon-cache + glib tools for meson install/codegen) and
+  # depsTargetTargetPropagated (cross gtk3/librsvg), and default `dontWrapGApps=1`
+  # in the setup-hook. The guest's /etc/profile already exports XDG_DATA_DIRS,
+  # GSETTINGS_SCHEMA_DIR, and XCURSOR_* globally. Guarded on targetPlatform.isWasm
+  # so native host builds are untouched.
+  wrapGAppsNoGuiHook =
+    if isWasmTarget then
+      let
+        disableWrap = drv: drv.overrideAttrs (o: {
+          buildCommand = (o.buildCommand or "") + ''
+            chmod u+w "$out/nix-support/setup-hook"
+            printf '\ndontWrapGApps=1\n' >> "$out/nix-support/setup-hook"
+          '';
+        });
+      in
+      prev.lib.extendDerivation true {
+        override = args: disableWrap (prev.wrapGAppsNoGuiHook.override args);
+      } (disableWrap prev.wrapGAppsNoGuiHook)
+    else
+      prev.wrapGAppsNoGuiHook;
+
+  # --- libportal / libportal-gtk3: disable GIR, Vala, docs, tests on wasm -----
+  # Stock nixpkgs' libportal sets vapi/introspection/docs=true whenever
+  # variant != "qt5" (even on cross builds), pulling gobject-introspection,
+  # vala, and gi-docgen. GIR cannot introspect wasm32 binaries on the build
+  # host, and docs/vapi depend on GIR. Drop devdoc output + those native tools,
+  # add native glib.dev for gnome.mkenums (glib-mkenums), and disable tests.
+  # Shared dependency fix — unblocks stock nixpkgs GTK3 portal consumers like
+  # gcolor3 without per-app overrides.
+  libportal = whenWasm
+    (p:
+      let
+        fix = drv: drv.overrideAttrs (o: {
+          outputs = [ "out" "dev" ];
+          nativeBuildInputs =
+            builtins.filter
+              (i: !builtins.any (s: final.lib.hasInfix s (i.pname or i.name or ""))
+                [ "gobject-introspection" "vala" "gi-docgen" ])
+              (o.nativeBuildInputs or [ ])
+            ++ [ final.buildPackages.glib.dev ];
+          mesonFlags =
+            builtins.filter
+              (f: !builtins.any (prefix: final.lib.hasPrefix prefix (toString f))
+                [ "-Dvapi=" "-Dintrospection=" "-Ddocs=" "-Dtests=" "-Dportal-tests=" ])
+              (o.mesonFlags or [ ])
+            ++ [
+              "-Dvapi=false"
+              "-Dintrospection=false"
+              "-Ddocs=false"
+              "-Dtests=false"
+              "-Dportal-tests=false"
+            ];
+          postFixup = "";
+        });
+      in
+      final.lib.extendDerivation true {
+        override = args: fix (p.override args);
+      } (fix p))
+    prev.libportal;
+
   # gcolor3 needs no override: stock nixpkgs, cross-compiled by the shared fixes
-  # and auto-fpcast'd via gtk3. Deliberately absent here.
+  # (libportal, wrapGAppsNoGuiHook, gtk3) and auto-fpcast'd via gtk3. Deliberately
+  # absent here.
 
   # --- GNOME games tier (issue: browser desktop games) ------------------------
   # librsvg 2.40 (last all-C release; nixpkgs' is Rust) + libcroco (its CSS
