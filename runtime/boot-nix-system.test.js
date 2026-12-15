@@ -3,6 +3,7 @@ import { test, expect } from "bun:test";
 import { bootNixSystem } from "./boot-nix-system.ts";
 import {
   buildNinePRootCmdline,
+  DEFAULT_CMDLINE,
   NINEP_ROOT_MOUNT_TAG,
   NINEP_NIXSTORE_MOUNT_TAG,
   VW_DEV_9P_LINUXROOT,
@@ -95,6 +96,9 @@ test("buildNinePRootCmdline matches pc#2562 ninep-boot-plan contract", () => {
     host: "yorenix",
     system: "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-wasm-system",
   });
+  expect(cmdline).toContain("maxcpus=1");
+  expect(cmdline).toContain("rcupdate.rcu_expedited=1");
+  expect(cmdline).toContain("mitigations=off");
   expect(cmdline).toContain("root=linuxroot");
   expect(cmdline).toContain("rootfstype=9p");
   expect(cmdline).toContain("rootflags=trans=virtio,version=9p2000.L,msize=512000,cache=none");
@@ -108,4 +112,14 @@ test("buildNinePRootCmdline matches pc#2562 ninep-boot-plan contract", () => {
   );
   expect(cmdline).toContain("yore.host=yorenix");
   expect(cmdline).toContain("yore.system=/nix/store/0123456789abcdfghijklmnpqrsvwxyz-wasm-system");
+  expect(Buffer.byteLength(cmdline + "\0")).toBeLessThan(512);
+});
+
+test("DEFAULT_CMDLINE includes #260 kernel boot tunings within COMMAND_LINE_SIZE", () => {
+  expect(DEFAULT_CMDLINE).toContain("maxcpus=1");
+  expect(DEFAULT_CMDLINE).toContain("rcupdate.rcu_expedited=1");
+  expect(DEFAULT_CMDLINE).toContain("mitigations=off");
+  expect(DEFAULT_CMDLINE).toContain("root=/dev/ram0");
+  expect(DEFAULT_CMDLINE).toContain("rootfstype=ramfs");
+  expect(Buffer.byteLength(DEFAULT_CMDLINE + "\0")).toBeLessThan(512);
 });
