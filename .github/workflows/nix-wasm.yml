@@ -561,7 +561,7 @@ jobs:
   #     (userspace/spawn-contract-sweep.nix) — the closure-wide sweep asserting
   #     every shipped wasm module obeys the capture_stack/asyncify-ABI contract
   #     for its profile, with the MEASURED capture_stack-importer count pinned
-  #     (0 / 2 respectively — see flake.nix's own comments on
+  #     (0 / 11 respectively — see flake.nix's own comments on
   #     guestSpawnContractNommu/guestSpawnContractFork for how that was measured).
   contract:
     name: spawn-contract gate
@@ -1177,6 +1177,10 @@ jobs:
         env:
           LINUX_WASM_ARTIFACTS: file://${{ github.workspace }}/.artifacts-nix/
           YORE_EXPECT_PROFILE: nommu
+          # On 4-vCPU ubuntu-24.04 runners, copying the .drv closure for
+          # nix-env -iA make-wasm32 / guest-clang exceeds the old 180s budget
+          # (~3m15s on NOMMU). Give generous headroom.
+          NIX_MAKE_TIMEOUT_MS: "600000"
         run: |
           run_smoke() {
             local script="$1" attempt rc
@@ -1520,10 +1524,10 @@ jobs:
           YORE_EXPECT_PROFILE: mmu
           # The software-MMU guest runs the substitute+unpack ~2-3x slower than
           # NOMMU (every access is a 2-level walk; page-crossing accesses split
-          # byte-wise). Give smoke.mjs's `nix-env -iA make-wasm32` step a longer
-          # budget than the shared 180s default so the (correct, slower) install
-          # can finish. The NOMMU mode job keeps the 180s default.
-          NIX_MAKE_TIMEOUT_MS: "600000"
+          # byte-wise). On 4-vCPU ubuntu-24.04 runners, nix-env -iA of make-wasm32
+          # or guest-clang takes ~5+ min; give 15 min headroom across smoke.mjs,
+          # wrapperless-cc-e2e.mjs, exec-churn-smoke.mjs, and autotools-fork-smoke.mjs.
+          NIX_MAKE_TIMEOUT_MS: "900000"
         run: |
           run_smoke() {
             local script="$1" attempt rc

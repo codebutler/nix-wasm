@@ -824,7 +824,11 @@
       # ---- curated NixOS-module eval -> guest /etc (Approach B) --------------
       wasmSystem = import ./userspace/system.nix {
         inherit nixpkgs cross; busybox = wasmBusybox;
-        dbusPackage = guestDbus;
+        # NOMMU must not ship capture_stack-importing binaries: guestDbus is
+        # built through forkStdenv.enableForkFor (D-Bus links fork() via
+        # libdbus-1), so omit it from the NOMMU profile and ship it on the
+        # default MMU/fork system only.
+        dbusPackage = null;
         # Base system keeps only nix + ash; the compiler toolchain (clang, cc,
         # c++, make) lives in .#wasm-binary-cache and is installed on demand via
         # `nix-env -iA guest-cc`. Removing it here shrinks the squashfs by ~89 MB.
@@ -839,6 +843,7 @@
 
       # ---- generated inittab (profile-absolute paths) + activation script ----
       wasmInittab = import ./userspace/init.nix { lib = cross.lib; pkgs = cross; };
+      wasmInittabNommu = import ./userspace/init.nix { lib = cross.lib; pkgs = cross; enableDbus = false; };
       wasmActivate = import ./userspace/activate.nix { pkgs = cross; };
       wasmYoreBootloader = import ./userspace/yore-bootloader.nix { pkgs = cross; };
       wasmYoreSystem = import ./userspace/yore-system.nix { pkgs = cross; };
@@ -863,7 +868,7 @@
         systemPath = wasmSystem.config.system.path;
         passwd = wasmPasswd.passwd;
         group = wasmPasswd.group;
-        inittab = wasmInittab;
+        inittab = wasmInittabNommu;
         activate = wasmActivate;
         # G6: kernel + initramfs must be in the system closure so installed
         # boots can export them without the ISO (yore-bootloader / G5).
@@ -1222,20 +1227,38 @@
         # pinned count is the regression guard from here forward (if CI's
         # complete sweep ever disagrees, THIS assertion is what turns the job
         # red rather than the drift going unnoticed).
-        expectCaptureStackCount = 2;
+        # Updated for PR #250's guestDbus (`forkStdenv.enableForkFor cross.dbus`,
+        # MMU/fork only): libdbus-1 references fork() so 9 of the 10 dbus
+        # binaries import capture_stack (dbus-cleanup-sockets does not).
+        # toolchain/wasm-fork-stdenv.nix walks all outputs and bin/sbin/libexec
+        # so every one of them — including $out/libexec/dbus-daemon-launch-helper
+        # and $lib/bin/dbus-launch — is asyncified and exports the full Binaryen
+        # asyncify ABI alongside busybox and nix.
+        expectCaptureStackCount = 11;
         # Identity, not just count (review finding, nix-wasm#202): a count
-        # match alone cannot tell "the right 2 modules use fork" from "some
-        # OTHER 2 modules gained a fork path while one of the real ones lost
-        # it" — e.g. after the musl TU split (spikes/spawn-contract/
-        # check.nix's AXIS-1 note), busybox-fork could stop pulling
-        # _Fork.c (fork silently gone from the guest's actual /bin/sh)
-        # while some unrelated binary picks up capture_stack some other
-        # way; the COUNT alone would stay 2 and this gate would stay green
-        # through a real regression. Basenames (not full store paths) —
-        # `$out/bin/busybox` and `$out/bin/nix` are each realpath-deduped
-        # from a symlink farm, so the on-disk FILE name is what a sweep
-        # observes, not either package's derivation/attr name.
-        expectCaptureStackNames = [ "busybox" "nix" ];
+        # match alone cannot tell "the right modules use fork" from "some OTHER
+        # module gained a fork path while one of the real ones lost it" — e.g.
+        # after the musl TU split (spikes/spawn-contract/check.nix's AXIS-1
+        # note), busybox-fork could stop pulling _Fork.c (fork silently gone
+        # from the guest's actual /bin/sh) while some unrelated binary picks up
+        # capture_stack some other way; the COUNT alone would stay unchanged
+        # and this gate would stay green through a real regression. Basenames
+        # (not full store paths) — `$out/bin/busybox` and `$out/bin/nix` are
+        # each realpath-deduped from a symlink farm, so the on-disk FILE name is
+        # what a sweep observes, not either package's derivation/attr name.
+        expectCaptureStackNames = [
+          "busybox"
+          "dbus-daemon"
+          "dbus-daemon-launch-helper"
+          "dbus-launch"
+          "dbus-monitor"
+          "dbus-run-session"
+          "dbus-send"
+          "dbus-test-tool"
+          "dbus-update-activation-environment"
+          "dbus-uuidgen"
+          "nix"
+        ];
         # The same conservative floor as the NOMMU sweep. The two profiles
         # traverse the same catalog/toolchain roots and parallel image roots;
         # the exact totals may differ, but either falling below 190 means the

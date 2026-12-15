@@ -12,7 +12,7 @@
 # so a getty count below the device count leaves consoles idle and above it fails
 # to open (/dev/hvcN absent). Both are 8; changing this without the device count
 # desyncs.
-{ lib, pkgs, nrConsoles ? 8 }:
+{ lib, pkgs, nrConsoles ? 8, enableDbus ? true }:
 let
   sw = "/run/current-system/sw/bin";
   # getty passes `xterm-256color` as the termtype so TERM is correct from login
@@ -107,4 +107,9 @@ let
   # space and busybox then reads the tty id as whitespace ("can't open /dev/  ").
 in
 pkgs.writeText "inittab"
-  (lib.concatStringsSep "\n" ([ syslogLine dbusLine statusNotifierLine waylandLine xwaylandLine trayLine ninepdLine ] ++ consoleLines) + "\n")
+  (lib.concatStringsSep "\n" (
+    [ syslogLine ]
+    ++ lib.optionals enableDbus [ dbusLine statusNotifierLine ]
+    ++ [ waylandLine xwaylandLine trayLine ninepdLine ]
+    ++ consoleLines
+  ) + "\n")

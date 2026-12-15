@@ -59,7 +59,7 @@ let
       --pass-arg=asyncify-imports@env.capture_stack \
       ${if onlylist != null then "--pass-arg=asyncify-onlylist@${onlylist}" else ""} \
       "$1" -o "$1.fork" && \
-      chmod --reference="$1" "$1.fork" && mv "$1.fork" "$1"
+      chmod --reference="$1" "$1.fork" && mv -f "$1.fork" "$1"
   '';
 
   # A cc-wrapper wrapper: prepend muslFork's libc.a to every link, and run the
@@ -102,18 +102,27 @@ in
       '';
       postFixup = (o.postFixup or "") + ''
         ${forkShellFn}
-        if [ -d "$out/bin" ]; then
-          for f in "$out"/bin/*; do
-            # Only transform real wasm executables. Packages commonly install
-            # shell scripts and symlinks beside their binary; feeding either to
-            # wasm-opt used to hide failures behind `|| true`.
-            if [ ! -L "$f" ] && [ -f "$f" ] && [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "0061736d" ]; then
-              fork_asyncify "$f"
-              python3 ${../scripts/wasm-check-imports.py} \
-                "$f" ${allowUndefined} capture_stack
+        for outputName in $outputs; do
+          outputDir="''${!outputName}"
+          for subdir in bin sbin libexec; do
+            if [ -d "$outputDir/$subdir" ]; then
+              while IFS= read -r -d "" f; do
+                # Only transform real wasm executables. Packages commonly install
+                # shell scripts and symlinks beside their binary; feeding either to
+                # wasm-opt used to hide failures behind `|| true`. Walk all outputs
+                # and bin/sbin/libexec so multi-output packages (e.g. dbus's
+                # $out/libexec/dbus-daemon-launch-helper and $lib/bin/dbus-launch)
+                # do not ship un-asyncified capture_stack importers.
+                case "$f" in *.o) continue ;; esac
+                if [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "0061736d" ]; then
+                  fork_asyncify "$f"
+                  python3 ${../scripts/wasm-check-imports.py} \
+                    "$f" ${allowUndefined} capture_stack
+                fi
+              done < <(find "$outputDir/$subdir" -type f -print0)
             fi
           done
-        fi
+        done
       '';
     });
 }

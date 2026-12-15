@@ -79,9 +79,11 @@ try {
   // write / overwrite / append round-trip back to the host VFS
   const FILE = "/Home/smoke-wtest.txt";
   const readVfs = async (path = FILE) => (await vfs.readBlob(path)).text();
+  let writeSeq = 0;
   const writeCheck = async (cmd, expect, label, path = FILE) => {
-    s.send(cmd);
-    await new Promise((r) => setTimeout(r, 2500));
+    const tag = `WRITE_DONE_${++writeSeq}`;
+    s.send(`${cmd.trimEnd()}; echo ${tag}=$?\n`);
+    await s.waitForOutput(new RegExp(`${tag}=0\\b`), 30000);
     const got = await readVfs(path).catch((e) => "ERR:" + e.message);
     check(
       got === expect,
@@ -120,18 +122,13 @@ try {
   // The catalog attrs are `lib.getName`-derived (#79), so this is `make-wasm32`, not
   // `make` (the stale `make` attr is what nix-boot-smoke caught when it was first run
   // in CI — see #88).
-  // The software-MMU guest translates every memory access (2-level walk) + splits
-  // page-crossing scalar accesses byte-wise, so the same substitute+unpack runs
-  // ~2-3x slower than the NOMMU path. Allow the MMU boot job to raise the ceiling
-  // via NIX_MAKE_TIMEOUT_MS (default 180s keeps the NOMMU nix-boot-smoke unchanged).
   // Offline substitution runs off the local file:///nix-cache the harness primed
   // into the guest user nix.conf (primeLocalNixCache, above) — the baked guest
-  // config is Cachix-only (#167) with no egress in CI. The software-MMU guest
-  // translates every access (2-level walk) + splits page-crossing scalar accesses
-  // byte-wise, so the same substitute+unpack runs ~2-3x slower than NOMMU; the MMU
-  // boot job raises the ceiling via NIX_MAKE_TIMEOUT_MS (default 180s keeps the
-  // NOMMU nix-boot-smoke unchanged).
-  const makeTimeoutMs = Number(process.env.NIX_MAKE_TIMEOUT_MS) || 180000;
+  // config is Cachix-only (#167) with no egress in CI. On 4-vCPU ubuntu-24.04
+  // runners, copying the .drv closure exceeds 3 min even on NOMMU (~3m15s) and
+  // ~5m under the software MMU; default to 360s and allow CI jobs to raise via
+  // NIX_MAKE_TIMEOUT_MS.
+  const makeTimeoutMs = Number(process.env.NIX_MAKE_TIMEOUT_MS) || 360000;
   s.send("nix-env -iA wasm-tools.make-wasm32 2>&1; echo NIX_MAKE_RC=$?\n");
   check(
     await s.waitForOutput(/NIX_MAKE_RC=0/, makeTimeoutMs),
