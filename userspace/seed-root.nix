@@ -27,15 +27,18 @@ pkgs.runCommand "wasm-seed-root"
     # The copy must be the closure, byte for byte in size. A release build on
     # the Rosetta host once shipped gcalctool cut to exactly 32 MiB and
     # galculator to 28 MiB (exec then failed with SIGILL, exit 132) while the
-    # store paths themselves were whole. Compare every entry's type, size and
-    # link target with its source and fail rather than seed a broken system.
+    # store paths themselves were whole. Compare every entry's type, regular
+    # file size, and link target with its source and fail rather than seed a
+    # broken system. Normalize %s to 0 for non-regular entries (such as
+    # directories, whose ext4 allocation size varies with entry history).
+    manifest() {
+      find "$1" \( -type f -printf '%y %s %l %P\n' \) -o -printf '%y 0 %l %P\n' | sort
+    }
     while read -r p; do
       d=$out/nix/store/$(basename "$p")
-      if ! diff <(find "$p" -printf '%y %s %l %P\n' | sort) \
-                <(find "$d" -printf '%y %s %l %P\n' | sort) >/dev/null; then
+      if ! diff <(manifest "$p") <(manifest "$d") >/dev/null; then
         echo "ERROR: seed copy of $p differs from the store path:" >&2
-        diff <(find "$p" -printf '%y %s %l %P\n' | sort) \
-             <(find "$d" -printf '%y %s %l %P\n' | sort) | head -20 >&2
+        diff <(manifest "$p") <(manifest "$d") | head -20 >&2
         exit 1
       fi
     done < ${closure}/store-paths
