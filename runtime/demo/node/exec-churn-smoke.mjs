@@ -128,8 +128,13 @@ try {
   // Cachix-only, which has no egress here). Test-only; see primeLocalNixCache.
   await primeLocalNixCache(s);
 
+  const installTimeoutMs = Number(process.env.NIX_MAKE_TIMEOUT_MS) || 600000;
   console.log("  [installing guest-clang-wasm32 from the cache …]");
-  const inst = await run("nix-env -iA wasm-tools.guest-clang-wasm32 2>&1", "INSTALL", 300000);
+  const inst = await run(
+    "nix-env -iA wasm-tools.guest-clang-wasm32 2>&1",
+    "INSTALL",
+    installTimeoutMs,
+  );
   handlePanicOrTimeout(inst, "during guest-clang-wasm32 install");
   if (!check(inst.rc === "0", "nix-env -iA guest-clang-wasm32 substitutes from the cache")) {
     console.log("\n── transcript tail ──\n" + s.snapshot().slice(-3000));

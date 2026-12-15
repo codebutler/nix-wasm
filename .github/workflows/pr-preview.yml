@@ -16,11 +16,13 @@ name: Deploy PR preview
 # continue-on-error bounds its FAILURE, so it never blocks the default preview
 # above or the comment that announces it.
 #
-# pull_request_target (not pull_request) so the workflow runs from master's copy
-# with secrets available. Unlike pc, this job EXECUTES PR build code (nix build),
-# so the deploy job is fork-guarded to same-repo PRs (the repo is single-owner).
+# Use pull_request (not pull_request_target): GitHub blocks pull_request_target
+# on public repositories by default (resulting in immediate startup_failure).
+# Same-repo PRs on pull_request already receive repository secrets and
+# pull-requests: write, and both jobs are fork-guarded to same-repo PRs so
+# untrusted fork PRs never execute with secrets or spin up teardown runners.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, closed]
 
 concurrency:
@@ -40,7 +42,9 @@ env:
 
 jobs:
   teardown:
-    if: github.event.action == 'closed'
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     env:
       RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
