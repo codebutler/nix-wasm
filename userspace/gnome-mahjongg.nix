@@ -11,10 +11,9 @@
 # to …/maps — loaded at runtime from the baked store path, riding the served
 # closure (the galculator/gcalctool pattern). GSettings schema
 # (org.gnome.mahjongg) is compiled centrally in gtk-assets.nix.
-{ cross, pkgs, fpcast ? import ./fpcast-emu.nix { inherit cross; } }:
+{ cross, pkgs }:
 cross.stdenv.mkDerivation {
   pname = "gnome-mahjongg";
-  dontFpcastEmu = true; # does its own dynsym+fpcast in postFixup below
   version = "3.22.0";
 
   src = pkgs.fetchurl {
@@ -30,7 +29,6 @@ cross.stdenv.mkDerivation {
     # native libxml-2.0.pc would shadow the cross one; the gcalctool trap)
     cross.buildPackages.gettext # msgfmt for po/
     cross.buildPackages.python3 # wasm-dynsym-inject.py
-    fpcast.binaryen
   ];
   buildInputs = [
     cross.gtk3
@@ -93,16 +91,12 @@ cross.stdenv.mkDerivation {
   '';
 
   postFixup = ''
-    ${fpcast.shellFn}
-    # dynsym-inject BEFORE fpcast, then the standard indirect-call cast fix —
-    # the uniform GTK-binary recipe (galculator/gcalctool). dynsym keeps any
-    # GModule-resolved symbol (Vala signal plumbing) dlsym-able.
+    # dynsym-inject runs here in postFixup BEFORE gtk3's propagated fpcast.hook
+    # runs in postFixupHooks — keeping any GModule-resolved symbol (Vala signal
+    # plumbing) dlsym-able while auto-fpcast thunks $out/bin/gnome-mahjongg next.
     python3 ${../scripts/wasm-dynsym-inject.py} \
       "$out/bin/gnome-mahjongg" "$out/bin/gnome-mahjongg.dynsym"
     mv "$out/bin/gnome-mahjongg.dynsym" "$out/bin/gnome-mahjongg"
-    fpcast_emu "$out/bin/gnome-mahjongg" "$out/bin/gnome-mahjongg.fpcast"
-    mv "$out/bin/gnome-mahjongg.fpcast" "$out/bin/gnome-mahjongg"
-    chmod +x "$out/bin/gnome-mahjongg"
     # Leaf app: drop the propagated -dev closure metadata (the #43 lesson).
     rm -rf "$out/nix-support"
   '';

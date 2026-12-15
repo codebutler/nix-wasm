@@ -1058,7 +1058,7 @@
       # publishing only `out` makes nix fall back to building the package's full
       # build closure from source). Grow this list as more packages are confirmed
       # to cross-build to wasm32-NOMMU.
-      wasmPublishedPkgs = [ cross.file cross.hello ];
+      wasmPublishedPkgs = [ cross.file cross.hello cross.gcolor3 ];
       allOutputs = drv: map (o: drv.${o}) drv.outputs;
       # Cross-built bootstrap outputs are the only host-built executables the
       # native stdenv needs. Fixed-output sources are rooted separately below;
@@ -1536,9 +1536,9 @@
         # systemPackages (userspace/system.nix); exposed for building alone.
         file = cross.file;
 
-        # gcolor3 — stock nixpkgs GTK3 color chooser; no override needed (shared
-        # cross fixes + auto-fpcast via gtk3). A build target for verification;
-        # add to wasmPublishedPkgs once `nix build .#gcolor3` is green.
+        # gcolor3 — stock nixpkgs GTK3 color chooser; no per-app override needed
+        # (shared cross fixes for libportal + wrapGAppsNoGuiHook + auto-fpcast
+        # via gtk3). Published in wasmPublishedPkgs (#158).
         gcolor3 = cross.gcolor3;
 
         # GNOME games tier: librsvg 2.40 (last C release) + libcroco pins are

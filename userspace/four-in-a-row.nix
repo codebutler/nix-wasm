@@ -9,10 +9,9 @@
 #
 # GSettings schema (org.gnome.four-in-a-row) compiles centrally in
 # gtk-assets.nix; its themes ride the closure via systemPackages.
-{ cross, pkgs, fpcast ? import ./fpcast-emu.nix { inherit cross; } }:
+{ cross, pkgs }:
 cross.stdenv.mkDerivation {
   pname = "four-in-a-row";
-  dontFpcastEmu = true; # does its own dynsym+fpcast in postFixup below
   version = "3.22.1";
 
   src = pkgs.fetchurl {
@@ -35,7 +34,6 @@ cross.stdenv.mkDerivation {
     # native libxml-2.0.pc would shadow the cross one; the gcalctool trap)
     cross.buildPackages.gettext # msgfmt for po/
     cross.buildPackages.python3 # wasm-dynsym-inject.py
-    fpcast.binaryen
   ];
   buildInputs = [
     cross.gtk3
@@ -107,16 +105,12 @@ cross.stdenv.mkDerivation {
   '';
 
   postFixup = ''
-    ${fpcast.shellFn}
-    # dynsym-inject BEFORE fpcast, then the standard indirect-call cast fix —
-    # the uniform GTK-binary recipe (galculator/gcalctool). dynsym keeps any
-    # GModule-resolved symbol (Vala signal plumbing) dlsym-able.
+    # dynsym-inject runs here in postFixup BEFORE gtk3's propagated fpcast.hook
+    # runs in postFixupHooks — keeping any GModule-resolved symbol (Vala signal
+    # plumbing) dlsym-able while auto-fpcast thunks $out/bin/four-in-a-row next.
     python3 ${../scripts/wasm-dynsym-inject.py} \
       "$out/bin/four-in-a-row" "$out/bin/four-in-a-row.dynsym"
     mv "$out/bin/four-in-a-row.dynsym" "$out/bin/four-in-a-row"
-    fpcast_emu "$out/bin/four-in-a-row" "$out/bin/four-in-a-row.fpcast"
-    mv "$out/bin/four-in-a-row.fpcast" "$out/bin/four-in-a-row"
-    chmod +x "$out/bin/four-in-a-row"
     # Leaf app: drop the propagated -dev closure metadata (the #43 lesson).
     rm -rf "$out/nix-support"
   '';

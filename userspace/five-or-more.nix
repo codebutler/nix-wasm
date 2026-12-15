@@ -6,10 +6,9 @@
 # GModule/dlopen path gcalctool proved. Ball themes install to
 # $(datadir)/five-or-more/themes/*.svg, loaded from the baked store path.
 # GSettings schema (org.gnome.five-or-more) compiles centrally in gtk-assets.
-{ cross, pkgs, fpcast ? import ./fpcast-emu.nix { inherit cross; } }:
+{ cross, pkgs }:
 cross.stdenv.mkDerivation {
   pname = "five-or-more";
-  dontFpcastEmu = true; # does its own dynsym+fpcast in postFixup below
   version = "3.22.2";
 
   src = pkgs.fetchurl {
@@ -24,7 +23,6 @@ cross.stdenv.mkDerivation {
     cross.buildPackages.libxml2.bin # xmllint only (native .pc shadow trap)
     cross.buildPackages.gettext
     cross.buildPackages.python3 # wasm-dynsym-inject.py
-    fpcast.binaryen
   ];
   buildInputs = [
     cross.gtk3
@@ -74,16 +72,13 @@ cross.stdenv.mkDerivation {
   '';
 
   postFixup = ''
-    ${fpcast.shellFn}
-    # dynsym-inject BEFORE fpcast: five-or-more's .ui handlers resolve via
+    # dynsym-inject runs here in postFixup BEFORE gtk3's propagated fpcast.hook
+    # runs in postFixupHooks: five-or-more's .ui handlers resolve via
     # gtk_builder_connect_signals → GModule → dlsym, which needs the cb.dynsym
-    # name→slot map + canonical thunks (the gcalctool recipe, #130).
+    # name→slot map before auto-fpcast thunks $out/bin/five-or-more (#130/#158).
     python3 ${../scripts/wasm-dynsym-inject.py} \
       "$out/bin/five-or-more" "$out/bin/five-or-more.dynsym"
     mv "$out/bin/five-or-more.dynsym" "$out/bin/five-or-more"
-    fpcast_emu "$out/bin/five-or-more" "$out/bin/five-or-more.fpcast"
-    mv "$out/bin/five-or-more.fpcast" "$out/bin/five-or-more"
-    chmod +x "$out/bin/five-or-more"
     rm -rf "$out/nix-support"
   '';
 }
