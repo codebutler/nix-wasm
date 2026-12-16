@@ -189,9 +189,118 @@ exit 0
     const wasmNativeText = readFileSync(join(repo, "userspace/wasm-native.nix"), "utf8");
     expect(wasmNativeText).toContain("coreutils = seededBusybox;");
     expect(wasmNativeText).toContain("versionCheckHook = nativeVersionCheckHook;");
+    expect(wasmNativeText).toContain("dontRewriteSymlinks=1");
+    expect(wasmNativeText).toContain("builtins.readFile ./wasm-native-busybox-compat.sh");
 
     const e2eText = readFileSync(join(repo, "runtime/demo/node/native-nixpkgs-e2e.mjs"), "utf8");
     expect(e2eText).toContain("let p = import /root/.nix-defexpr/nixpkgs; in");
     expect(e2eText).not.toContain("import /root/.nix-defexpr/nixpkgs {}");
+  });
+});
+
+describe("wasm-native BusyBox stdenv compat (userspace/wasm-native-busybox-compat.sh)", () => {
+  const compatScript = join(repo, "userspace/wasm-native-busybox-compat.sh");
+  let tmp;
+  let binDir;
+  let logFile;
+  let lzipLog;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "yore-bb-compat-"));
+    binDir = join(tmp, "bin");
+    logFile = join(tmp, "calls.log");
+    lzipLog = join(tmp, "lzip.log");
+    mkdirSync(binDir, { recursive: true });
+
+    for (const tool of ["tar", "stat", "touch", "mv", "cp"]) {
+      const p = join(binDir, tool);
+      writeFileSync(
+        p,
+        `#!/bin/sh
+if [ "${tool}" = "tar" ]; then
+  case " $* " in
+    *" - "*) printf '%s:%s|stdin=%s\n' "${tool}" "$*" "$(cat)" >> "${logFile}" ;;
+    *) printf '%s:%s\n' "${tool}" "$*" >> "${logFile}" ;;
+  esac
+else
+  printf '%s:%s\n' "${tool}" "$*" >> "${logFile}"
+fi
+exit 0
+`,
+      );
+      chmodSync(p, 0o755);
+    }
+    writeFileSync(
+      join(binDir, "lzip"),
+      `#!/bin/sh
+printf 'lzip:%s\n' "$*" >> "${lzipLog}"
+printf 'DECOMPRESSED:%s' "$2"
+exit 0
+`,
+    );
+    chmodSync(join(binDir, "lzip"), 0o755);
+  });
+
+  afterEach(() => rmSync(tmp, { recursive: true, force: true }));
+
+  function runCompat(body) {
+    return spawnSync("bash", ["-e", "-c", `source "${compatScript}"\n${body}\n`], {
+      env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+      encoding: "utf8",
+    });
+  }
+
+  test("tar strips GNU --mode/--warning/--no-same-owner and pipes --lzip / *.tar.lz through lzip", () => {
+    const res = runCompat(`
+      tar xf /src/hello-2.12.3.tar.gz --mode=+w --warning=no-timestamp
+      tar --lzip -xf /src/wget-1.25.0.tar.lz
+      tar xf /src/other.tar.lz --mode=+w --no-same-owner
+      tar xf - --mode=+w --warning=no-timestamp < /dev/null
+    `);
+    expect(res.status, res.stderr).toBe(0);
+    expect(readFileSync(logFile, "utf8").trim().split("\n")).toEqual([
+      "tar:xf /src/hello-2.12.3.tar.gz",
+      "tar:-xf -|stdin=DECOMPRESSED:/src/wget-1.25.0.tar.lz",
+      "tar:xf -|stdin=DECOMPRESSED:/src/other.tar.lz",
+      "tar:xf -|stdin=",
+    ]);
+    expect(readFileSync(lzipLog, "utf8").trim().split("\n")).toEqual([
+      "lzip:-dc /src/wget-1.25.0.tar.lz",
+      "lzip:-dc /src/other.tar.lz",
+    ]);
+  });
+
+  test("stat, touch, mv, and cp translate GNU long flags to BusyBox equivalents", () => {
+    const res = runCompat(`
+      stat --printf "%y" /tmp/a
+      stat --printf=%Y /tmp/b
+      touch --date "2026-01-01" /tmp/a
+      touch --date=2026-01-02 /tmp/b
+      mv --no-clobber /tmp/a /tmp/b
+      cp -r --preserve=timestamps --reflink=auto -- /tmp/a /tmp/b
+    `);
+    expect(res.status, res.stderr).toBe(0);
+    const lines = readFileSync(logFile, "utf8").trim().split("\n");
+    expect(lines).toEqual([
+      "stat:-c %y /tmp/a",
+      "stat:-c %Y /tmp/b",
+      "touch:-d 2026-01-01 /tmp/a",
+      "touch:-d 2026-01-02 /tmp/b",
+      "mv:-n /tmp/a /tmp/b",
+      "cp:-r -p --reflink=auto -- /tmp/a /tmp/b",
+    ]);
+  });
+
+  test("postHook installs BusyBox-safe updateSourceDateEpoch, compressManPages, and auditTmpdir", () => {
+    const res = runCompat(`
+      eval "$postHook"
+      declare -F updateSourceDateEpoch compressManPages auditTmpdir >/dev/null
+      mkdir -p "${tmp}/pkg/bin"
+      printf '#!/bin/sh\necho ok\n' > "${tmp}/pkg/bin/tool"
+      isScript() { [ -f "$1" ]; }
+      TMPDIR="${tmp}/build-tmp" auditTmpdir "${tmp}/pkg"
+    `);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("checking for references to");
   });
 });

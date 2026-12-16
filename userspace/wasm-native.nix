@@ -46,10 +46,12 @@ let
       # dylink module, so the generic ELF strip/patchelf fixups do not apply.
       export dontStrip=1
       export dontPatchELF=1
+      export dontRewriteSymlinks=1
       export NIX_NO_SELF_RPATH=1
       export CONFIG_SHELL=${seedBash}/bin/bash
       export SHELL=${seedBash}/bin/bash
       export AR=ar RANLIB=ranlib NM=nm STRIP=strip OBJCOPY=objcopy LD=wasm-ld
+      ${builtins.readFile ./wasm-native-busybox-compat.sh}
     '';
   };
 
