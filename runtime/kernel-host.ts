@@ -123,6 +123,7 @@ export interface WorkerMessageMap {
     user_executable: UserExecutable | null;
   };
   exec_module_add: { hash: string; module: WebAssembly.Module; table_initial: number };
+  exec_module_hit: { hash: string };
   release_task: { dead_task: number };
   serialize_tasks: { prev_task: number; next_task: number };
   /** Not transferred (a copy), so any ArrayBufferLike; the host only views it. */
@@ -309,10 +310,12 @@ export const linux = async ({
   /// times, each in a fresh worker — so the boot took minutes with zero reuse.
   /// WebAssembly.Module clones share compiled code, so each new worker gets a
   /// snapshot of this Map in its init message (kernel-worker.js exec_modules)
-  /// and posts back modules it compiles (exec_module_add). Capped FIFO so a
-  /// long session's many distinct binaries can't grow it unboundedly.
+  /// and posts back modules it compiles (exec_module_add) and hits
+  /// (exec_module_hit). Capped LRU so one-shot configure probes can't evict
+  /// hot toolchain binaries (busybox, bash, clang, wasm-ld) or grow it
+  /// unboundedly.
   const exec_module_cache: Map<string, ExecModuleEntry> = new Map();
-  const EXEC_MODULE_CACHE_MAX = 48;
+  const EXEC_MODULE_CACHE_MAX = 64;
 
   /// Dict of tasks.
   const tasks: Map<number, Runner> = new Map();
@@ -642,22 +645,46 @@ export const linux = async ({
     },
 
     create_and_run_task: (message) => {
+      // wasm_create_and_run_task immediately parks prev_task in serialize_me(),
+      // just like wasm_serialize_tasks. Mark prev_task non-running before
+      // starting new_task (and reap it if release_task already flagged kill) so
+      // an exiting task that switches directly to a newly created task does not
+      // stay stuck with running=true and leak its Worker forever.
+      const prev_runner = tasks.get(message.prev_task);
+      if (prev_runner) {
+        prev_runner.running = false;
+      }
       // ret_from_fork will make sure the task switch finishes.
       make_task(message.prev_task, message.new_task, message.name, message.user_executable);
+      if (prev_runner?.kill) {
+        kill_task(message.prev_task);
+      }
     },
 
     // pc (#128 MMU boot speed): a worker compiled a (softmmu-instrumented)
-    // user executable this cache didn't have — store it for all future workers.
+    // user executable this cache didn't have — store it (MRU) for future workers.
     exec_module_add: (message) => {
-      if (!exec_module_cache.has(message.hash)) {
-        if (exec_module_cache.size >= EXEC_MODULE_CACHE_MAX) {
-          const oldest = exec_module_cache.keys().next().value;
-          if (oldest !== undefined) exec_module_cache.delete(oldest);
-        }
-        exec_module_cache.set(message.hash, {
-          module: message.module,
-          table_initial: message.table_initial,
-        });
+      if (exec_module_cache.has(message.hash)) {
+        const existing = exec_module_cache.get(message.hash)!;
+        exec_module_cache.delete(message.hash);
+        exec_module_cache.set(message.hash, existing);
+        return;
+      }
+      if (exec_module_cache.size >= EXEC_MODULE_CACHE_MAX) {
+        const oldest = exec_module_cache.keys().next().value;
+        if (oldest !== undefined) exec_module_cache.delete(oldest);
+      }
+      exec_module_cache.set(message.hash, {
+        module: message.module,
+        table_initial: message.table_initial,
+      });
+    },
+
+    exec_module_hit: (message) => {
+      const existing = exec_module_cache.get(message.hash);
+      if (existing) {
+        exec_module_cache.delete(message.hash);
+        exec_module_cache.set(message.hash, existing);
       }
     },
 

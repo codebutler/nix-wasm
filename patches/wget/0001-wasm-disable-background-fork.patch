@@ -1,16 +1,31 @@
-diff --git a/src/main.c b/src/main.c
---- a/src/main.c
-+++ b/src/main.c
-@@ -2176,0 +2177,4 @@ main (int argc, char **argv)
+diff -ruN a/src/main.c b/src/main.c
+--- a/src/main.c	2026-12-16 05:12:17
++++ b/src/main.c	2026-12-16 05:12:17
+@@ -1936,10 +1936,15 @@
+ #elif ! defined TESTING
+   if (opt.background)
+     {
 +#ifdef __wasm__
 +      fprintf (stderr, _("--background is unavailable on wasm\n"));
 +      exit (WGET_EXIT_GENERIC_ERROR);
 +#else
-@@ -2180,0 +2185 @@ main (int argc, char **argv)
+       bool logfile_changed = fork_to_background ();
+ 
+       if (logfile_changed)
+         log_init (opt.lfilename, append_to_log);
 +#endif
-diff --git a/src/utils.c b/src/utils.c
---- a/src/utils.c
-+++ b/src/utils.c
-@@ -468 +468 @@ fork_to_background (void)
+     }
+ #endif
+ 
+diff -ruN a/src/utils.c b/src/utils.c
+--- a/src/utils.c	2026-12-16 05:12:17
++++ b/src/utils.c	2026-12-16 05:12:17
+@@ -465,7 +465,7 @@
+ 
+ #else /* def __VMS */
+ 
 -#if !defined(WINDOWS) && !defined(MSDOS)
 +#if !defined(WINDOWS) && !defined(MSDOS) && !defined(__wasm__)
+ bool
+ fork_to_background (void)
+ {

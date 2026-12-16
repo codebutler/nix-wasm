@@ -55,6 +55,8 @@ let
       --enable-threads --enable-bulk-memory --enable-mutable-globals \
       --enable-nontrapping-float-to-int --enable-sign-ext \
       --enable-reference-types --enable-multivalue \
+      --enable-exception-handling \
+      --optimize-level=2 --shrink-level=1 \
       --asyncify \
       --pass-arg=asyncify-imports@env.capture_stack \
       ${if onlylist != null then "--pass-arg=asyncify-onlylist@${onlylist}" else ""} \

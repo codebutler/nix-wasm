@@ -39,6 +39,7 @@ import {
   makeCaptureStack,
   isPendingUnwind,
   stopUnwind,
+  assertUnwindWithinBounds,
   startRewind,
 } from "./asyncify.ts";
 
@@ -262,5 +263,37 @@ describe("MMU-native fork engine mechanism (asyncify × softmmu × COW)", () => 
     expect(pPte & ~0xfff).not.toBe(cPte & ~0xfff); // private copies
     expect(pPte & PTE_W).toBe(PTE_W); // both writable again post-COW
     expect(cPte & PTE_W).toBe(PTE_W);
+  });
+
+  test("assertUnwindWithinBounds accepts in-bounds cursor and rejects overflow (MMU + identity)", () => {
+    const h = buildHarness();
+    const ctlVa = 0x12000;
+    const u32 = h.u32();
+
+    // In-bounds: cur <= end (translated via PT_PARENT and identity ptBase=0).
+    u32[ctlVa / 4] = 0x14000;
+    u32[ctlVa / 4 + 1] = 0x16000;
+    expect(assertUnwindWithinBounds(h.memory.buffer, PT_PARENT, ctlVa)).toEqual({
+      cur: 0x14000,
+      end: 0x16000,
+    });
+    expect(assertUnwindWithinBounds(h.memory.buffer, 0, ctlVa)).toEqual({
+      cur: 0x14000,
+      end: 0x16000,
+    });
+
+    // Exact boundary: cur === end is still valid (buffer full, no overflow).
+    u32[ctlVa / 4] = 0x16000;
+    expect(assertUnwindWithinBounds(h.memory.buffer, PT_PARENT, ctlVa)).toEqual({
+      cur: 0x16000,
+      end: 0x16000,
+    });
+
+    // Overflow: cur > end must throw RangeError with hex diagnostics.
+    u32[ctlVa / 4] = 0x16004;
+    expect(() => assertUnwindWithinBounds(h.memory.buffer, PT_PARENT, ctlVa)).toThrow(
+      /fork unwind overflowed capture buffer.*cur=0x16004 > end=0x16000/,
+    );
+    expect(() => assertUnwindWithinBounds(h.memory.buffer, 0, ctlVa)).toThrow(RangeError);
   });
 });

@@ -238,7 +238,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -292,7 +292,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -379,7 +379,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -423,7 +423,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -618,7 +618,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -731,7 +731,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -1142,7 +1142,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -1449,7 +1449,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -1668,7 +1668,10 @@ jobs:
       # above.
       - name: Install Chromium
         working-directory: runtime
-        run: bunx playwright install --with-deps chromium
+        run: |
+          # GitHub ubuntu-24.04 runners intermittently 403 on Microsoft's preinstalled apt repo.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
+          bunx playwright install --with-deps chromium
 
       - name: Browser boot + compositor wl_shm + dlopen smoke
         working-directory: runtime

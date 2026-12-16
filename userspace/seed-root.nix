@@ -45,6 +45,7 @@ pkgs.runCommand "wasm-seed-root"
 
     ln -s ${toplevel} $out/nix/var/nix/profiles/system-1-link
     ln -s system-1-link $out/nix/var/nix/profiles/system
+    cp ${closure}/registration $out/nix/var/nix/seed-registration
 
     # The browser state disk is capped at 1.75 GiB. Gate the expanded tree,
     # not either compressed transport, so both delivery formats obey the same
