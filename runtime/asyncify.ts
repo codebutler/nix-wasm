@@ -12,6 +12,8 @@
 // single capture_stack() call returns twice — child pid in the parent, 0 in the
 // child. The resume lands exactly at the fork() call site (spec risk B3, proven).
 
+import { readUser } from "./mmu-uaccess.ts";
+
 // asyncify_get_state() return values (Binaryen ABI).
 export const ASYNCIFY_STATE = Object.freeze({ NORMAL: 0, UNWINDING: 1, REWINDING: 2 });
 
@@ -90,6 +92,29 @@ export function isPendingUnwind(instance: WebAssembly.Instance): boolean {
 // the rewind, which reads it back down; do NOT reset cur between the two).
 export function stopUnwind(instance: WebAssembly.Instance): void {
   asyncifyExports(instance).asyncify_stop_unwind();
+}
+
+// Verify the unwind cursor recorded in the guest's {cur, end} control struct
+// stayed within [start, end]. Binaryen's --asyncify without asyncify-asserts
+// does not bounds-check spill stores during unwind; checking here turns any
+// capture-buffer overflow into an immediate, actionable RangeError instead of
+// silent BSS corruption on rewind.
+export function assertUnwindWithinBounds(
+  buffer: ArrayBufferLike,
+  ptBase: number,
+  ctlPtr: number,
+): { cur: number; end: number } {
+  const va = ctlPtr >>> 0;
+  const bytes = readUser(buffer, ptBase, va, 8);
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const cur = dv.getUint32(0, true);
+  const end = dv.getUint32(4, true);
+  if (cur > end) {
+    throw new RangeError(
+      `[asyncify] fork unwind overflowed capture buffer (ctl=0x${va.toString(16)} cur=0x${cur.toString(16)} > end=0x${end.toString(16)})`,
+    );
+  }
+  return { cur, end };
 }
 
 // Arm a rewind from the control buffer at `ctlPtr`. The caller then RE-ENTERS the

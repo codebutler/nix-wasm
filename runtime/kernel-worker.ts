@@ -8,7 +8,13 @@
 // this worker only forwards the vq kick. See vendor/linux-wasm/SOURCE.md.
 import { DynamicLoader } from "./dylink.ts";
 import type { EnvImports } from "./dylink.ts";
-import { makeCaptureStack, isPendingUnwind, stopUnwind, startRewind } from "./asyncify.ts";
+import {
+  makeCaptureStack,
+  isPendingUnwind,
+  stopUnwind,
+  assertUnwindWithinBounds,
+  startRewind,
+} from "./asyncify.ts";
 import type { CaptureStack } from "./asyncify.ts";
 import { instrument as softmmuInstrument, isInstrumented } from "./softmmu-pass.ts";
 import { UserFault, readUser, readUserCString, writeUser } from "./mmu-uaccess.ts";
@@ -2233,6 +2239,7 @@ type WorkerInitMessage = InitMessage & {
           }
           stopUnwind(program.instance);
           const ctl = required(capture_stack, "capture_stack").ctlPtr; // set by user_executable_setup()
+          assertUnwindWithinBounds(kernel_memory().buffer, own_pt_base, ctl);
           // The true fork-time user SP/TLS — fork bypasses syscall entry (the
           // unwind returned out of the entry export), so the kernel's pt_regs
           // still hold the LAST syscall's stale values; wasm_fork_current

@@ -164,6 +164,18 @@ exit 0
 
     const forkStdenvText = readFileSync(join(repo, "toolchain/wasm-fork-stdenv.nix"), "utf8");
     expect(forkStdenvText).toContain("--enable-exception-handling");
+    expect(forkStdenvText).toContain("--optimize-level=2 --shrink-level=1");
+
+    const muslForkPatch = readFileSync(
+      join(repo, "patches/musl/0010-fork-asyncify-seam.patch"),
+      "utf8",
+    );
+    expect(muslForkPatch).toContain("char stack[524288]");
+    // ctl MUST precede stack inside __wasm_fork_buf so upward unwind growth
+    // cannot overwrite ctl.{cur,end}.
+    expect(muslForkPatch.indexOf("struct { unsigned cur, end; } ctl;")).toBeLessThan(
+      muslForkPatch.indexOf("char stack[524288]"),
+    );
 
     const wasmNativeText = readFileSync(join(repo, "userspace/wasm-native.nix"), "utf8");
     expect(wasmNativeText).toContain("coreutils = seededBusybox;");

@@ -85,7 +85,7 @@ diff --git a/src/process/_Fork.c b/src/process/_Fork.c
 index ac59b14..2338318 100644
 --- a/src/process/_Fork.c
 +++ b/src/process/_Fork.c
-@@ -7,24 +7,42 @@
+@@ -7,24 +7,50 @@
  #include "aio_impl.h"
  #include "fork_impl.h"
 
@@ -100,13 +100,21 @@ index ac59b14..2338318 100644
 + * REWINDS both this instance and the child so capture_stack() returns the child
 + * pid here and 0 in the child. capture_stack is the sole asyncify-imports unwind
 + * point (the generic syscall path stays asyncify-free). The control buffer is a
-+ * {cur,end} cursor over a static 16 KiB stack-image region; both live in BSS, so
-+ * they ride along in the runtime's verbatim memory copy and the child rewinds
++ * {cur,end} cursor over a static 512 KiB stack-image region; both live in BSS,
++ * so they ride along in the runtime's verbatim memory copy and the child rewinds
 + * the identical image. Contract: docs/.../2026-06-20-fork-host-abi-v3.md.
++ *
++ * Layout: ctl MUST precede stack in one struct so the upward-growing unwind
++ * cursor (stack[0] -> stack + sizeof stack) can never clobber ctl.{cur,end}.
++ * 512 KiB gives deep recursive fork() callers (GNU Bash setup.sh/configure/
++ * subshells, Perl, Make) ample headroom while costing zero disk bytes and zero
++ * physical RAM for untouched pages under CONFIG_MMU demand-paged BSS.
 + */
 +extern int capture_stack(void *ctl);
-+static struct { unsigned cur, end; } __wasm_fork_ctl;
-+static char __wasm_fork_stack[16384] __attribute__((aligned(16)));
++static struct {
++	struct { unsigned cur, end; } ctl;
++	char stack[524288] __attribute__((aligned(16)));
++} __wasm_fork_buf;
 
 -void __post_Fork(int ret)
 -{
@@ -145,7 +153,7 @@ index ac59b14..2338318 100644
 
  pid_t _Fork(void)
  {
-@@ -32,18 +50,20 @@ pid_t _Fork(void)
+@@ -32,18 +58,20 @@ pid_t _Fork(void)
  	sigset_t set;
  	__block_all_sigs(&set);
  	LOCK(__abort_lock);
@@ -171,10 +179,10 @@ index ac59b14..2338318 100644
 +	 * balanced by __post_Fork's UNLOCK + __restore_sigs below on BOTH sides (the
 +	 * child's copied memory resumes with them held — fork-time state).
 +	 */
-+	__wasm_fork_ctl.cur = (unsigned)(unsigned long)__wasm_fork_stack;
-+	__wasm_fork_ctl.end = (unsigned)(unsigned long)__wasm_fork_stack
-+		+ sizeof __wasm_fork_stack;
-+	ret = capture_stack(&__wasm_fork_ctl);
++	__wasm_fork_buf.ctl.cur = (unsigned)(unsigned long)__wasm_fork_buf.stack;
++	__wasm_fork_buf.ctl.end = (unsigned)(unsigned long)__wasm_fork_buf.stack
++		+ sizeof __wasm_fork_buf.stack;
++	ret = capture_stack(&__wasm_fork_buf.ctl);
  	__post_Fork(ret);
  	__restore_sigs(&set);
  	return __syscall_ret(ret);
