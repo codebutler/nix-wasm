@@ -214,7 +214,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -268,7 +268,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -355,7 +355,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -399,7 +399,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -594,7 +594,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -707,7 +707,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -1118,7 +1118,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"
@@ -1425,7 +1425,7 @@ jobs:
       - name: Free disk space and configure swap
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          if [ -z "$(swapon --show --noheadings)" ]; then
+          if ! swapon --show=TYPE --noheadings | grep -qx file; then
             SWAP_DIR="/"
             if [ -d /mnt ] && [ "$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')" -ge 20 ]; then
               SWAP_DIR="/mnt"

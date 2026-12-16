@@ -560,6 +560,7 @@ type WorkerInitMessage = InitMessage & {
   /// 2xFNV-1a content hash + length of the PRE-instrument bytes (instrumentation
   /// is deterministic, so equal inputs => equal instrumented module).
   let exec_modules: Map<string, ExecModuleEntry> = new Map();
+  const EXEC_MODULES_MAX = 64;
   const exec_hash = (bytes: Uint8Array) => {
     let h1 = 0x811c9dc5 | 0;
     let h2 = 0x01000193 | 0;
@@ -1292,6 +1293,9 @@ type WorkerInitMessage = InitMessage & {
           const key = exec_hash(bytes);
           const hit = exec_modules.get(key);
           if (hit) {
+            exec_modules.delete(key);
+            exec_modules.set(key, hit);
+            port.postMessage({ method: "exec_module_hit", hash: key });
             user_executable = Promise.resolve(hit.module);
             table_initial = hit.table_initial;
           } else {
@@ -1306,6 +1310,11 @@ type WorkerInitMessage = InitMessage & {
             const ti = table_initial;
             user_executable.then(
               (m) => {
+                if (!exec_modules.has(key) && exec_modules.size >= EXEC_MODULES_MAX) {
+                  const oldest = exec_modules.keys().next().value;
+                  if (oldest !== undefined) exec_modules.delete(oldest);
+                }
+                exec_modules.delete(key);
                 exec_modules.set(key, { module: m, table_initial: ti });
                 port.postMessage({
                   method: "exec_module_add",
