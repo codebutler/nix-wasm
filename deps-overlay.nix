@@ -238,6 +238,17 @@ in
           "-Dd_perl_lc_all_category_positions_init"
           "-Dperl_lc_all_category_positions_init={0,1,2,3,4,5}"
         ];
+      postPatch = (o.postPatch or "") + final.lib.optionalString isWasmCross ''
+        # perl-cross 1.6.4's static_modules rule invokes `LINKTYPE=static static`,
+        # which runs only MakeMaker's `static` target and skips `pm_to_blib`
+        # (unlike `ext/DynaLoader` and `dynamic_modules`), leaving all 40 static
+        # XS extensions' .pm files (File/Spec.pm, Cwd.pm, Encode.pm, Fcntl.pm,
+        # IO.pm, POSIX.pm, Scalar/Util.pm, ...) uninstalled while touching
+        # pm_to_blib. Run pm_to_blib before static so pod2man and core modules
+        # work in-guest.
+        substituteInPlace Makefile \
+          --replace-fail 'LINKTYPE=static static' 'LINKTYPE=static pm_to_blib static'
+      '';
       preConfigure = (o.preConfigure or "") + ''
         export NIX_CFLAGS_COMPILE="''${NIX_CFLAGS_COMPILE-} -mllvm -wasm-enable-sjlj"
         export NIX_LDFLAGS="''${NIX_LDFLAGS-} ${wasmSjlj}/lib/wasm_sjlj.o"
@@ -257,6 +268,12 @@ in
           || { echo "ERROR: perl d_perl_lc_all_category_positions_init must be define on musl" >&2; exit 1; }
         grep -q "^perl_lc_all_category_positions_init='{0,1,2,3,4,5}'" config.sh \
           || { echo "ERROR: perl perl_lc_all_category_positions_init must be {0,1,2,3,4,5} on musl" >&2; exit 1; }
+      '';
+      postInstall = (o.postInstall or "") + final.lib.optionalString isWasmCross ''
+        find "$out/lib/perl5" -path '*/File/Spec.pm' | grep -q . \
+          || { echo "ERROR: File/Spec.pm missing from installed cross perl" >&2; exit 1; }
+        find "$out/lib/perl5" -path '*/Cwd.pm' | grep -q . \
+          || { echo "ERROR: Cwd.pm missing from installed cross perl" >&2; exit 1; }
       '';
       env = (o.env or { }) // {
         NIX_CFLAGS_COMPILE =
