@@ -121,18 +121,102 @@ touch() {
 
 mv() {
   local args=()
+  local target_dir=""
+  local expect_target=0
   local arg
   for arg in "$@"; do
+    if [ "$expect_target" -eq 1 ]; then
+      target_dir="$arg"
+      expect_target=0
+      continue
+    fi
     case "$arg" in
       --no-clobber)
         args+=("-n")
+        ;;
+      -t)
+        expect_target=1
+        ;;
+      --target-directory=*)
+        target_dir="${arg#--target-directory=}"
         ;;
       *)
         args+=("$arg")
         ;;
     esac
   done
-  command mv "${args[@]}"
+  if [ -n "$target_dir" ]; then
+    command mv "${args[@]}" "$target_dir"
+  else
+    command mv "${args[@]}"
+  fi
+}
+
+rmdir() {
+  local args=()
+  local ignore_non_empty=0
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --ignore-fail-on-non-empty)
+        ignore_non_empty=1
+        ;;
+      *)
+        args+=("$arg")
+        ;;
+    esac
+  done
+  if [ "$ignore_non_empty" -eq 1 ]; then
+    command rmdir "${args[@]}" 2>/dev/null || true
+  else
+    command rmdir "${args[@]}"
+  fi
+}
+
+readlink() {
+  if [ "$#" -eq 2 ] && [ "$1" = "-m" ]; then
+    local p="$2"
+    case "$p" in
+      /*) ;;
+      *) p="${PWD%/}/$p" ;;
+    esac
+    local IFS='/'
+    local raw_parts=()
+    read -ra raw_parts <<< "$p"
+    local parts=()
+    local seg
+    for seg in "${raw_parts[@]}"; do
+      case "$seg" in
+        ""|.) continue ;;
+        ..)
+          if [ "${#parts[@]}" -gt 0 ]; then
+            unset 'parts[${#parts[@]}-1]'
+          fi
+          ;;
+        *) parts+=("$seg") ;;
+      esac
+    done
+    local cur="/"
+    if [ "${#parts[@]}" -gt 0 ]; then
+      cur="/$(printf '%s/' "${parts[@]}")"
+      cur="${cur%/}"
+    fi
+    local tail=""
+    while [ -n "$cur" ] && [ "$cur" != "/" ] && [ ! -e "$cur" ]; do
+      tail="/${cur##*/}${tail}"
+      cur="${cur%/*}"
+      [ -z "$cur" ] && cur="/"
+    done
+    local base
+    base="$(command readlink -f "$cur" 2>/dev/null || printf '%s' "$cur")"
+    if [ "$base" = "/" ]; then
+      printf '%s\n' "${tail:-/}"
+    else
+      printf '%s\n' "${base}${tail}"
+    fi
+    return 0
+  fi
+  command readlink "$@"
 }
 
 cp() {

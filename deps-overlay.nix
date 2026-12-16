@@ -282,6 +282,11 @@ in
       patches = (o.patches or [ ]) ++ [
         ./patches/pkg-config/0001-bundled-glib-no-fork-wasm-nommu.patch
       ];
+      # Bundled glib passes 1-arg callbacks (e.g. g_free) through 2-arg GFunc
+      # pointers in g_list_foreach (called from parse_module_list), which traps
+      # Wasm's strict call_indirect signature check (SIGILL) without --fpcast-emu.
+      nativeBuildInputs = (o.nativeBuildInputs or [ ])
+        ++ final.lib.optional isWasmCross fpcast.hook;
     }))
     prev."pkg-config-unwrapped";
 

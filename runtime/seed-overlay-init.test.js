@@ -385,4 +385,40 @@ exit 0
       "pkg-config:--static --libs openssl",
     ]);
   });
+
+  test("mv -t, rmdir --ignore-fail-on-non-empty, and readlink -m shims support multiple-outputs moveToOutput", () => {
+    const res = runCompat(`
+      set -euo pipefail
+      mkdir -p "${tmp}/src/a" "${tmp}/dst"
+      printf 'hello\n' > "${tmp}/src/a/file1"
+      printf 'world\n' > "${tmp}/src/a/file2"
+
+      # rmdir with trailing --ignore-fail-on-non-empty must succeed on non-empty dir
+      rmdir "${tmp}/src/a" --ignore-fail-on-non-empty
+      test -d "${tmp}/src/a"
+
+      # mv -t and --target-directory= move the destination to the end for BusyBox mv
+      mv -t "${tmp}/dst" "${tmp}/src/a/file1" "${tmp}/src/a/file2"
+      mv --target-directory="${tmp}/dst" "${tmp}/src/a/file1"
+
+      # rmdir removes an empty directory cleanly
+      rm -f "${tmp}/src/a/file1" "${tmp}/src/a/file2"
+      rmdir "${tmp}/src/a"
+      test ! -d "${tmp}/src/a"
+
+      # readlink -m canonicalizes non-existent paths with trailing /..
+      echo "RL1=$(readlink -m "${tmp}/newout/share/man/..")"
+      echo "RL2=$(readlink -m "${tmp}/dst/..")"
+    `);
+    expect(res.status, res.stderr).toBe(0);
+    expect(readFileSync(logFile, "utf8").trim().split("\n")).toEqual([
+      `mv:${tmp}/src/a/file1 ${tmp}/src/a/file2 ${tmp}/dst`,
+      `mv:${tmp}/src/a/file1 ${tmp}/dst`,
+    ]);
+    const realTmp = spawnSync("/bin/sh", ["-c", `cd "${tmp}" && pwd -P`], {
+      encoding: "utf8",
+    }).stdout.trim();
+    expect(res.stdout).toContain(`RL1=${realTmp}/newout/share`);
+    expect(res.stdout).toContain(`RL2=${realTmp}`);
+  });
 });
