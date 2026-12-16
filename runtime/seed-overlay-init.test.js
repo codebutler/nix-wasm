@@ -328,4 +328,61 @@ exit 0
     expect(res.stdout).toContain("EPOCH=1700000123");
     expect(res.stdout).toContain("checking for references to");
   });
+
+  test("preConfigure hook adds wasm32 --build/--host for scalar and array configureFlags and wraps pkg-config --static", () => {
+    writeFileSync(
+      join(binDir, "pkg-config"),
+      `#!/bin/sh
+printf 'pkg-config:%s\n' "$*" >> "${logFile}"
+exit 0
+`,
+    );
+    chmodSync(join(binDir, "pkg-config"), 0o755);
+
+    const res = runCompat(`
+      set -euo pipefail
+      # Match nixpkgs setup.sh appendToVar semantics for both scalar and array vars.
+      appendToVar() {
+        local name="$1"; shift
+        if [[ "$(declare -p "$name" 2>/dev/null || true)" == "declare -a"* ]]; then
+          eval "$name"'+=("$@")'
+        else
+          local cur="\${!name-}"
+          printf -v "$name" '%s' "\${cur}\${cur:+ }$*"
+        fi
+      }
+      preConfigureHooks=()
+      eval "$postHook"
+      mkdir -p "${tmp}/work"
+      cd "${tmp}/work"
+      printf '#!/bin/sh\n# --build=BUILD --host=HOST\n' > ./configure
+      NIX_BUILD_TOP="${tmp}/work"
+
+      # Case 1: scalar configureFlags (wget)
+      configureFlags="--with-ssl=openssl"
+      _wasmNativeConfigureSetup
+      echo "SCALAR=$configureFlags"
+
+      # Case 2: array configureFlags (__structuredAttrs = true, hello)
+      unset configureFlags
+      declare -a configureFlags=()
+      _wasmNativeConfigureSetup
+      echo "ARRAY=\${configureFlags[*]}"
+
+      # Case 3: pkg-config wrapper injects --static
+      pkg-config --libs libidn2
+      "$PKG_CONFIG" --libs openssl
+    `);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(
+      "SCALAR=--with-ssl=openssl --build=wasm32-unknown-linux-musl --host=wasm32-unknown-linux-musl",
+    );
+    expect(res.stdout).toContain(
+      "ARRAY=--build=wasm32-unknown-linux-musl --host=wasm32-unknown-linux-musl",
+    );
+    expect(readFileSync(logFile, "utf8").trim().split("\n")).toEqual([
+      "pkg-config:--static --libs libidn2",
+      "pkg-config:--static --libs openssl",
+    ]);
+  });
 });

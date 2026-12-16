@@ -201,6 +201,44 @@ _wasmNativeInstallBusyboxHooks() {
       fi
     done < <(find "$dir" -type f '!' -path '*/.build-id/*' -print0)
   }
+  _wasmNativeConfigureSetup() {
+    local script="${configureScript:-./configure}"
+    if [ -f "$script" ] && grep -q -- '--build=' "$script" 2>/dev/null; then
+      local existing=""
+      local f
+      for f in ${configureFlags[@]+"${configureFlags[@]}"}; do
+        existing+=" $f"
+      done
+      case "$existing" in
+        *" --build="*|*" --build "*) ;;
+        *)
+          appendToVar configureFlags \
+            "--build=wasm32-unknown-linux-musl" \
+            "--host=wasm32-unknown-linux-musl"
+          ;;
+      esac
+    fi
+
+    # Seeded pkg-config is pkg-config-unwrapped (no static wrapper). Ensure
+    # static Libs.private / Requires.private (e.g. libidn2 -> -lunistring,
+    # libssl -> -lcrypto) are resolved during in-guest static builds.
+    local pc_real pc_dir pc_wrap
+    pc_real="$(command -v pkg-config 2>/dev/null || true)"
+    pc_dir="${NIX_BUILD_TOP:-/tmp}/.wasm-native-bin"
+    pc_wrap="$pc_dir/pkg-config"
+    if [ -n "$pc_real" ] && [ "$pc_real" != "$pc_wrap" ]; then
+      mkdir -p "$pc_dir"
+      cat > "$pc_wrap" <<EOF
+#!${BASH:-/bin/sh}
+exec "${pc_real}" --static "\$@"
+EOF
+      chmod +x "$pc_wrap"
+      export PATH="$pc_dir:$PATH"
+      export PKG_CONFIG="$pc_wrap"
+    fi
+  }
+
+  preConfigureHooks+=(_wasmNativeConfigureSetup)
 }
 
 postHook="${postHook-}
