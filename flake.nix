@@ -821,32 +821,54 @@
       #   is on PATH and is evictable.
       sharedAppPackages = [ wasmDltest xserver x11Probe xeyesApp xwdApp xdpyinfoApp xwaylandApp gtk2HelloClean ];
 
-      # ---- curated NixOS-module eval -> guest /etc (Approach B) --------------
-      wasmSystem = import ./userspace/system.nix {
-        inherit nixpkgs cross; busybox = wasmBusybox;
-        # NOMMU must not ship capture_stack-importing binaries: guestDbus is
-        # built through forkStdenv.enableForkFor (D-Bus links fork() via
-        # libdbus-1), so omit it from the NOMMU profile and ship it on the
-        # default MMU/fork system only.
-        dbusPackage = null;
-        # Base system keeps only nix + ash; the compiler toolchain (clang, cc,
-        # c++, make) lives in .#wasm-binary-cache and is installed on demand via
-        # `nix-env -iA guest-cc`. Removing it here shrinks the squashfs by ~89 MB.
-        toolchain = [ nixWasmClean wasmAsh ];
-        nixPackage = nixWasmClean;
-        extraSystemPackages = [ wasmYoreSystem x11TrayBridge x11AttentionFixture guestStatusNotifier guestDesktopFixture ] ++ sharedAppPackages;
-        useSQLiteWAL = false;
-      };
-      wasmPasswd = import ./userspace/passwd.nix {
-        lib = cross.lib; pkgs = cross; config = wasmSystem.config;
-      };
-
-      # ---- generated inittab (profile-absolute paths) + activation script ----
-      wasmInittab = import ./userspace/init.nix { lib = cross.lib; pkgs = cross; };
-      wasmInittabNommu = import ./userspace/init.nix { lib = cross.lib; pkgs = cross; enableDbus = false; };
-      wasmActivate = import ./userspace/activate.nix { pkgs = cross; };
+      # ---- Sixos-style infuse + services-as-derivations guest userspace ------
+      # Phase 1 of codebutler/yorenix#93: replaces the curated NixOS
+      # `lib.evalModules` closure with composable service derivations
+      # (`userspace/services.nix`) transformed via `userspace/infuse.nix`.
+      #
+      # Default MMU/fork system is the canonical base; NOMMU (`wasmSystem`) is
+      # derived from it via a single `.infuse { ... }` overlay so shared apps,
+      # fonts, GTK assets, CA certs, and desktop services can never drift
+      # between profiles, and disabling `services.dbus` atomically removes
+      # `guestDbus`, `/etc/dbus-1/session.conf`, `DBUS_SESSION_BUS_ADDRESS`,
+      # and the `dbus-daemon` respawn from `/etc/inittab`.
       wasmYoreBootloader = import ./userspace/yore-bootloader.nix { pkgs = cross; };
       wasmYoreSystem = import ./userspace/yore-system.nix { pkgs = cross; };
+
+      wasmSystemFork = import ./userspace/system.nix {
+        inherit cross;
+        busybox = wasmBusyboxFork;
+        dbusPackage = guestDbus;
+        # #131 slice-1 (MMU-profile isolation): wasmAsh is omitted from the MMU
+        # profile (busybox-fork's hush is /bin/sh); NOMMU adds it via infuse below.
+        nixPackage = nixWasmForkClean;
+        useSQLiteWAL = true;
+        extraSystemPackages = [ wasmYoreSystem x11TrayBridge x11AttentionFixture guestStatusNotifier guestDesktopFixture ] ++ sharedAppPackages;
+      };
+
+      # NOMMU profile: composed from the MMU system via a single sixos-style
+      # infusion so every NOMMU-only divergence is explicit and co-located.
+      # NOMMU must not ship capture_stack-importing binaries: disabling
+      # `services.dbus` (and its `statusNotifier` consumer) keeps `guestDbus`
+      # completely out of the NOMMU closure (`0` capture_stack importers in
+      # `guestSpawnContractNommu`).
+      wasmSystem = wasmSystemFork.infuse {
+        services = {
+          base.__input.busybox.__assign = wasmBusybox;
+          nix.__input = {
+            package.__assign = nixWasmClean;
+            # Base NOMMU system keeps nix + forkshell ash; compiler toolchain
+            # lives in .#wasm-binary-cache and is substituted on demand.
+            extraToolchain.__assign = [ wasmAsh ];
+            settings.use-sqlite-wal.__assign = false;
+          };
+          dbus.__input = {
+            enable.__assign = false;
+            package.__assign = null;
+          };
+          statusNotifier.__input.enable.__assign = false;
+        };
+      };
 
       # #177 G6: stamp ENGINE_ABI into the system boot manifest (same parse as
       # linux-image.nix) so the host refuses a generation whose kernel ABI
@@ -864,12 +886,12 @@
       wasmToplevel = import ./userspace/toplevel.nix {
         pkgs = cross;
         busybox = wasmBusybox;
-        etc = wasmSystem.config.system.build.etc;
-        systemPath = wasmSystem.config.system.path;
-        passwd = wasmPasswd.passwd;
-        group = wasmPasswd.group;
-        inittab = wasmInittabNommu;
-        activate = wasmActivate;
+        etc = wasmSystem.etc;
+        systemPath = wasmSystem.systemPath;
+        passwd = wasmSystem.passwd;
+        group = wasmSystem.group;
+        inittab = wasmSystem.inittab;
+        activate = wasmSystem.activate;
         # G6: kernel + initramfs must be in the system closure so installed
         # boots can export them without the ISO (yore-bootloader / G5).
         kernel = kernel;
@@ -979,45 +1001,15 @@
           chmod -R u+w $out/bin
           nuke-refs $out/bin/nix
         '';
-      wasmSystemFork = import ./userspace/system.nix {
-        inherit nixpkgs cross;
-        busybox = wasmBusyboxFork;
-        dbusPackage = guestDbus;
-        # #131 slice-1 (MMU-profile isolation, 2026-08-13): wasmAsh
-        # dropped from this profile's toolchain. The fork guest's /bin/sh is
-        # busybox-fork's own stock hush applet (userspace/busybox-fork.nix) —
-        # bootstrap.nix's forkshell-ash `/bin/sh` promotion is unconditionally
-        # skipped in forkMode (`pkgs.lib.optionalString (!forkMode) ...`), and
-        # nothing else in the fork boot path (initramfsExtraBins, the fork
-        # bootstrap script) references `ash`/`wasmAsh` — it rode along in
-        # environment.systemPackages purely as unused closure weight. The
-        # NOMMU profile (wasmSystem above) is untouched: forkshell ash stays
-        # its `/bin/sh`. See docs/superpowers/specs/2026-07-01-cleanup-131-
-        # audit.md's slice-1 REVERT list.
-        toolchain = [ nixWasmForkClean ];
-        nixPackage = nixWasmForkClean;
-        useSQLiteWAL = true;
-        # Shared app/X11 package set (sharedAppPackages, defined above) — was
-        # `[ wasmDltest ]` alone, the drift that caused the fork guest's
-        # xwaylandLine `sommelier -X` respawn to assert-abort forever (see
-        # sharedAppPackages' comment above for the full diagnosis). Fixed
-        # 2026-08-13.
-        extraSystemPackages = [ wasmYoreSystem x11TrayBridge x11AttentionFixture guestStatusNotifier guestDesktopFixture ] ++ sharedAppPackages;
-      };
-      wasmPasswdFork = import ./userspace/passwd.nix {
-        lib = cross.lib;
-        pkgs = cross;
-        config = wasmSystemFork.config;
-      };
       wasmToplevelFork = import ./userspace/toplevel.nix {
         pkgs = cross;
         busybox = wasmBusyboxFork;
-        etc = wasmSystemFork.config.system.build.etc;
-        systemPath = wasmSystemFork.config.system.path;
-        passwd = wasmPasswdFork.passwd;
-        group = wasmPasswdFork.group;
-        inittab = wasmInittab;
-        activate = wasmActivate;
+        etc = wasmSystemFork.etc;
+        systemPath = wasmSystemFork.systemPath;
+        passwd = wasmSystemFork.passwd;
+        group = wasmSystemFork.group;
+        inittab = wasmSystemFork.inittab;
+        activate = wasmSystemFork.activate;
         # G6: same bootloader artifacts as wasmToplevel. The MMU prove-then-flip
         # guest boots kernel-mmu-a2 + wasmInitramfsFork; embed those so activate
         # can export a coherent mirror (and toplevel.nix's required args are met).
@@ -1030,6 +1022,12 @@
         inherit pkgs;
         toplevel = wasmToplevelFork;
         channel = wasmNixpkgsChannel;
+      };
+
+      # Pure-Nix eval test suite for Phase 1 of #93 (infuse combinator,
+      # services-as-derivations composition, and MMU vs NOMMU parity/isolation).
+      userspaceInfuseEvalCheck = import ./userspace/infuse-tests.nix {
+        inherit pkgs cross nixpkgs wasmSystem wasmSystemFork wasmToplevel wasmToplevelFork guestDbus wasmAsh wasmBusybox wasmBusyboxFork nixWasmClean nixWasmForkClean sharedAppPackages;
       };
 
       # ---- Wasm binary cache: the on-demand compiler toolchain (#43/#2/#1) -----
@@ -1277,6 +1275,7 @@
 
           checks = {
             wasm-native-eval = wasmNativeEvalCheck;
+            userspace-infuse-eval = userspaceInfuseEvalCheck;
           };
 
           packages = {
@@ -1598,16 +1597,17 @@
         # SIGSEGVs under the MMU. Baked into .#wasm-base-squashfs-fork.
         nix-wasm-fork = nixWasmFork;
 
-        # Curated NixOS-module eval -> guest /etc.
-        userspace-etc = wasmSystemFork.config.system.build.etc;
-        userspace-etc-nommu = wasmSystem.config.system.build.etc;
+        # Infuse-composed service derivations -> guest /etc.
+        userspace-etc = wasmSystemFork.etc;
+        userspace-etc-nommu = wasmSystem.etc;
 
         # Guest system profile (/run/current-system/sw): busybox + ncurses/terminfo.
-        userspace-path = wasmSystemFork.config.system.path;
-        userspace-path-nommu = wasmSystem.config.system.path;
+        userspace-path = wasmSystemFork.systemPath;
+        userspace-path-nommu = wasmSystem.systemPath;
 
         # Generated guest inittab (profile-absolute paths) — debug/inspection.
-        wasm-inittab = wasmInittab;
+        wasm-inittab = wasmSystemFork.inittab;
+        wasm-inittab-nommu = wasmSystem.inittab;
 
         # Assembled guest system closure: $out/{etc,sw,init,activate} in boot layout.
         # wasmToplevelFork embeds the same kernelMmuA2 + wasmInitramfsFork pair
@@ -1683,8 +1683,8 @@
         # Static passwd/group files for the wasm guest.
         userspace-passwd = pkgs.runCommand "userspace-passwd" { } ''
           mkdir -p $out
-          cp ${wasmPasswd.passwd} $out/passwd
-          cp ${wasmPasswd.group} $out/group
+          cp ${wasmSystem.passwd} $out/passwd
+          cp ${wasmSystem.group} $out/group
         '';
       }
       # Nix's C dependency closure, each cross-built to wasm. Exposed as

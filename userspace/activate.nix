@@ -4,8 +4,9 @@
 #   - /run/current-system + sw  (the profile indirection inittab/profile use)
 #   - /etc  = a per-file symlink tree with /etc/static indirection (setup-etc.pl
 #            pattern, in shell): each $sys/etc/<f> -> /etc/static/<f> -> store.
-#   - mutable runtime dirs (/var/log, /var/run, /tmp, /root) + utmp/wtmp (the
-#     tmpfiles role; login(1) records sessions into utmp, wtmp is never auto-made)
+#   - service activation hooks (e.g. `base` service creates mutable runtime dirs
+#     /var/log, /var/run, /tmp, /root + utmp/wtmp).
+#   - #177 G5: yore-bootloader export hook.
 # Takes the system path as $1 (the thin /init passes it). /bin/sh is NOT made
 # here — it is baked into the initramfs and persists (run-in-place, no switch_root).
 #
@@ -14,37 +15,72 @@
 # maps bash/runtimeShell -> buildPackages), which would drag native bash+glibc
 # (~50MB) into the guest closure. The thin /init runs this as `sh "$sys/activate"
 # "$sys"`, so the shebang is cosmetic; busybox hush honours `set -e`.
-{ pkgs }:
-pkgs.writeText "activate" ''
-  #!/bin/sh
-  # busybox hush (the guest /bin/sh) implements `set -e` but NOT `set -u`
-  # (no nounset option) — `set -eu` aborts with "invalid option". -e suffices.
-  set -e
-  sys="$1"
+{ lib ? pkgs.lib, pkgs, services ? [ ] }:
+let
+  serviceList =
+    if builtins.isList services then services
+    else builtins.attrValues services;
 
-  # Profile indirection: inittab + /etc/profile reference /run/current-system/sw.
-  mkdir -p /run
-  ln -sfn "$sys" /run/current-system
-  # $sys/sw -> the system profile (system.path); see toplevel.nix.
+  enabled = lib.filter (s: s.enable or true) serviceList;
 
-  # /etc as a symlink tree (NixOS setup-etc pattern). /etc/static -> the store
-  # etc dir (atomic-switch indirection); each entry -> /etc/static/<name>.
-  mkdir -p /etc
-  ln -sfn "$sys/etc" /etc/static
-  for f in "$sys"/etc/*; do
-    name=$(basename "$f")
-    ln -sfn "/etc/static/$name" "/etc/$name"
-  done
+  ordered = lib.sort (a: b:
+    let
+      oa = a.order or 50;
+      ob = b.order or 50;
+    in
+    if oa != ob then oa < ob
+    else (a.serviceName or "") < (b.serviceName or "")
+  ) enabled;
 
-  # Mutable runtime state (cannot live in the immutable store).
-  mkdir -p /var/log /var/run /tmp /root
-  : > /var/run/utmp
-  : > /var/log/wtmp
+  serviceSnippets = lib.filter (s: s != "") (
+    map (s: lib.removeSuffix "\n" (s.activationSnippet or "")) ordered
+  );
 
-  # #177 G5: publish this generation's kernel/initrd to the host bootloader
-  # mirror over 9P. Best-effort — missing /mnt/yore (harness boots) must not fail
-  # activation. Script lives at $sys/yore-bootloader (see yore-bootloader.nix).
-  if [ -f "$sys/yore-bootloader" ]; then
-    sh "$sys/yore-bootloader" "$sys" || true
-  fi
-''
+  # Fallback when invoked standalone with no services list.
+  defaultRuntimeDirs = ''
+    mkdir -p /var/log /var/run /tmp /root
+    : > /var/run/utmp
+    : > /var/log/wtmp
+  '';
+
+  hooksBlock =
+    if serviceSnippets != [ ]
+    then lib.concatStringsSep "\n\n" serviceSnippets
+    else lib.removeSuffix "\n" defaultRuntimeDirs;
+
+  text = ''
+    #!/bin/sh
+    # busybox hush (the guest /bin/sh) implements `set -e` but NOT `set -u`
+    # (no nounset option) — `set -eu` aborts with "invalid option". -e suffices.
+    set -e
+    sys="$1"
+
+    # Profile indirection: inittab + /etc/profile reference /run/current-system/sw.
+    mkdir -p /run
+    ln -sfn "$sys" /run/current-system
+    # $sys/sw -> the system profile (systemPath); see toplevel.nix.
+
+    # /etc as a symlink tree (NixOS setup-etc pattern). /etc/static -> the store
+    # etc dir (atomic-switch indirection); each entry -> /etc/static/<name>.
+    mkdir -p /etc
+    ln -sfn "$sys/etc" /etc/static
+    for f in "$sys"/etc/*; do
+      name=$(basename "$f")
+      ln -sfn "/etc/static/$name" "/etc/$name"
+    done
+
+    # Service activation hooks (ordered by service derivation `order`).
+    ${hooksBlock}
+
+    # #177 G5: publish this generation's kernel/initrd to the host bootloader
+    # mirror over 9P. Best-effort — missing /mnt/yore (harness boots) must not fail
+    # activation. Script lives at $sys/yore-bootloader (see yore-bootloader.nix).
+    if [ -f "$sys/yore-bootloader" ]; then
+      sh "$sys/yore-bootloader" "$sys" || true
+    fi
+  '';
+in
+{
+  inherit text;
+  activate = pkgs.writeText "activate" text;
+}

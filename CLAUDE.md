@@ -77,12 +77,16 @@ definitions then cross-compile.
   real toolchain features, not flag massaging), exposed as a plain `symlinkJoin`
   (`kernel-cc.nix`). The wasm cc/ld/objcopy flags live in the kernel SOURCE
   (`patches/kernel/0008-0012`) — there is **no fake-llvm wrapper** (deleted).
-- **Guest userspace** = `userspace/*.nix`: a curated `lib.evalModules` NixOS
-  closure (no systemd/perl/python) + a patched busybox (`userspace/busybox.nix`:
-  clone-with-fn spawn — ordinary NOMMU binaries use `posix_spawn`) built via the `cross`
-  cc-wrapper; boots through a thin Nix-generated `/init` (`bootstrap.nix`) that
-  mounts the squashfs base over a read-only virtio-blk device as the `/nix` overlay
-  lowerdir and hands off to busybox-init.
+- **Guest userspace** = `userspace/*.nix`: a sixos-style **`infuse` +
+  services-as-derivations** pure-Nix closure (`userspace/infuse.nix`,
+  `userspace/service.nix`, `userspace/services.nix`, `userspace/system.nix`, no
+  NixOS module system / systemd / perl / python; #93 Phase 1) + patched busybox
+  (`userspace/busybox-fork.nix` on default MMU, `userspace/busybox.nix` on
+  NOMMU) built via the `cross` cc-wrapper; boots through a thin Nix-generated
+  `/init` (`bootstrap.nix`) that mounts the installed state disk or squashfs
+  base and hands off to busybox-init (with `userspace/init.nix` composing
+  `/etc/inittab` from the enabled service derivations). Pure-Nix eval checks
+  live in `userspace/infuse-tests.nix` (`.#checks.<system>.userspace-infuse-eval`).
 - **Process model** = the published/default image is the checked software-MMU
   kernel plus the real-fork userspace. Ordinary binaries still use
   `posix_spawn`; fork-capable binaries opt into asyncify and use COW page
