@@ -20,8 +20,26 @@ let
       [ "$lang" = c++ ] && driver=clang++
       cat > "$out/bin/$lang" <<EOF
 #!${seedBash}/bin/bash
+if [ "\$#" -eq 1 ]; then
+  case "\$1" in
+    --version|-v|-V|-dumpmachine|-dumpversion)
+      exec ${guestClang}/bin/$driver "\$@"
+      ;;
+  esac
+fi
 compileFlags=( \''${NIX_CFLAGS_COMPILE:-} )
 linkFlags=( \''${NIX_LDFLAGS:-} )
+dontLink=0
+for arg in "\$@"; do
+  case "\$arg" in
+    -c|-S|-E|-M|-MM|-MG|-fsyntax-only|--version|-v|-V|-dumpmachine|-dumpversion)
+      dontLink=1
+      ;;
+  esac
+done
+if [ "\$dontLink" -eq 1 ]; then
+  exec ${guestClang}/bin/$driver "\''${compileFlags[@]}" "\$@"
+fi
 exec ${guestClang}/bin/$driver "\''${compileFlags[@]}" "\$@" "\''${linkFlags[@]}"
 EOF
       chmod +x "$out/bin/$lang"
@@ -34,19 +52,38 @@ EOF
     ln -s wasm-ld $out/bin/ld
 
     cat > $out/nix-support/setup-hook <<'EOF'
+_wasmNativeCCRole() {
+  case "$1" in
+    -1) role_post="_FOR_BUILD" ;;
+     0) role_post="" ;;
+     1) role_post="_FOR_TARGET" ;;
+     *) role_post="" ;;
+  esac
+}
+
 wasmNativeCCAddCVars() {
-  local role_post
-  getHostRoleEnvHook
+  local role_post=""
+  _wasmNativeCCRole "''${depHostOffset:-0}"
   if [ -d "$1/include" ]; then
     export NIX_CFLAGS_COMPILE''${role_post}+=" -isystem $1/include"
   fi
   if [ -d "$1/lib" ]; then
     export NIX_LDFLAGS''${role_post}+=" -L$1/lib"
   fi
+  # Seeded pkg-config is pkg-config-unwrapped (no setup-hook of its own), so
+  # accumulate PKG_CONFIG_PATH here alongside include/lib flags.
+  if [ -d "$1/lib/pkgconfig" ]; then
+    addToSearchPath "PKG_CONFIG_PATH''${role_post}" "$1/lib/pkgconfig"
+    export "PKG_CONFIG_PATH''${role_post}"
+  fi
+  if [ -d "$1/share/pkgconfig" ]; then
+    addToSearchPath "PKG_CONFIG_PATH''${role_post}" "$1/share/pkgconfig"
+    export "PKG_CONFIG_PATH''${role_post}"
+  fi
 }
 
-getTargetRole
-getTargetRoleWrapper
+role_post=""
+_wasmNativeCCRole "''${targetOffset:-0}"
 addEnvHooks "$targetOffset" wasmNativeCCAddCVars
 export NIX_CC''${role_post}=@out@
 export CC''${role_post}=cc

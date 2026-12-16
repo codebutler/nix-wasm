@@ -153,6 +153,15 @@ exit 0
     const bootstrapText = readFileSync(bootstrapNix, "utf8");
     expect(bootstrapText).toContain("builtins.readFile ./yore-seed-overlay.sh");
     expect(bootstrapText).toContain('yore_register_seed_closure "$sys"');
+    expect(bootstrapText).toContain("ln -sfn /proc/self/fd /dev/fd");
+    expect(bootstrapText).toContain("ln -sfn /proc/self/fd/0 /dev/stdin");
+
+    const nativeCCText = readFileSync(join(repo, "toolchain/native-bootstrap-cc.nix"), "utf8");
+    expect(nativeCCText).toContain("_wasmNativeCCRole");
+    expect(nativeCCText).not.toContain("getTargetRole");
+    expect(nativeCCText).not.toContain("getHostRoleEnvHook");
+    expect(nativeCCText).toContain("PKG_CONFIG_PATH");
+    expect(nativeCCText).toContain("dontLink=1");
 
     const seedRootText = readFileSync(seedRootNix, "utf8");
     expect(seedRootText).toContain("cp ${closure}/registration $out/nix/var/nix/seed-registration");

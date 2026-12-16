@@ -35,6 +35,12 @@ pkgs.writeText "init" ''
   mount -t proc none /proc
   mount -t sysfs none /sys
   mount -t devtmpfs none /dev 2>/dev/null
+  # Standard procfs-backed /dev/fd aliases (needed by Bash process substitution
+  # `<(...)` in nixpkgs stdenv setup.sh, as well as /dev/stdin|stdout|stderr).
+  ln -sfn /proc/self/fd /dev/fd 2>/dev/null || true
+  ln -sfn /proc/self/fd/0 /dev/stdin 2>/dev/null || true
+  ln -sfn /proc/self/fd/1 /dev/stdout 2>/dev/null || true
+  ln -sfn /proc/self/fd/2 /dev/stderr 2>/dev/null || true
   mkdir -p /dev/pts && mount -t devpts none /dev/pts 2>/dev/null
 
   # /dev/shm for POSIX shared memory. GTK/gdk's wayland backend allocates its
