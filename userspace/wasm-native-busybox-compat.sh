@@ -87,14 +87,29 @@ stat() {
 
 touch() {
   local args=()
-  local arg
+  local expect_date=0
+  local arg val
   for arg in "$@"; do
+    if [ "$expect_date" -eq 1 ]; then
+      val="$arg"
+      if [[ "$val" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]T][0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?([[:space:]]*[+-][0-9]{4}|Z)?$ ]]; then
+        val="${BASH_REMATCH[1]}"
+      fi
+      args+=("$val")
+      expect_date=0
+      continue
+    fi
     case "$arg" in
-      --date)
+      --date|-d)
         args+=("-d")
+        expect_date=1
         ;;
       --date=*)
-        args+=("-d" "${arg#--date=}")
+        val="${arg#--date=}"
+        if [[ "$val" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]T][0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?([[:space:]]*[+-][0-9]{4}|Z)?$ ]]; then
+          val="${BASH_REMATCH[1]}"
+        fi
+        args+=("-d" "$val")
         ;;
       *)
         args+=("$arg")

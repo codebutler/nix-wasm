@@ -274,8 +274,9 @@ exit 0
     const res = runCompat(`
       stat --printf "%y" /tmp/a
       stat --printf=%Y /tmp/b
-      touch --date "2026-01-01" /tmp/a
-      touch --date=2026-01-02 /tmp/b
+      touch --date "2026-03-18 03:25:39.000000000 +0000" /tmp/a
+      touch --date="2026-01-02 12:34:56.123456789 +0000" /tmp/b
+      touch --date "2026-01-01" /tmp/c
       mv --no-clobber /tmp/a /tmp/b
       cp -r --preserve=timestamps --reflink=auto -- /tmp/a /tmp/b
     `);
@@ -284,8 +285,9 @@ exit 0
     expect(lines).toEqual([
       "stat:-c %y /tmp/a",
       "stat:-c %Y /tmp/b",
-      "touch:-d 2026-01-01 /tmp/a",
-      "touch:-d 2026-01-02 /tmp/b",
+      "touch:-d 2026-03-18 03:25:39 /tmp/a",
+      "touch:-d 2026-01-02 12:34:56 /tmp/b",
+      "touch:-d 2026-01-01 /tmp/c",
       "mv:-n /tmp/a /tmp/b",
       "cp:-r -p --reflink=auto -- /tmp/a /tmp/b",
     ]);
