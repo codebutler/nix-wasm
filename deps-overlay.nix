@@ -221,9 +221,23 @@ in
       # Perl uses Sigsetjmp/Siglongjmp (cop.h) for eval/die/exit/require.
       # Disable POSIX sigsetjmp (-Ud_sigsetjmp) so it falls back to
       # setjmp/longjmp lowered by LLVM `-mllvm -wasm-enable-sjlj`.
+      #
+      # perl-cross 1.6.4 hardcodes glibc-style name=value LC_ALL parsing
+      # (d_perl_lc_all_uses_name_value_pairs='define'), whereas musl's
+      # setlocale(LC_ALL, NULL) returns positional semicolon-separated
+      # categories ("C.UTF-8;C;C;C;C;C" in LC_CTYPE..LC_MESSAGES = 0..5 order).
+      # Override to musl's positional LC_ALL format so perl doesn't panic in
+      # locale.c ("needs an '=' to split name=value") on startup.
       configureFlags = (o.configureFlags or [ ])
         ++ [ "-Ud_sigsetjmp" ]
-        ++ final.lib.optional isWasmCross "-Dbyteorder=1234";
+        ++ final.lib.optionals isWasmCross [
+          "-Dbyteorder=1234"
+          "-Ud_perl_lc_all_uses_name_value_pairs"
+          "-Dd_perl_lc_all_separator"
+          "-Dperl_lc_all_separator=\";\""
+          "-Dd_perl_lc_all_category_positions_init"
+          "-Dperl_lc_all_category_positions_init={0,1,2,3,4,5}"
+        ];
       preConfigure = (o.preConfigure or "") + ''
         export NIX_CFLAGS_COMPILE="''${NIX_CFLAGS_COMPILE-} -mllvm -wasm-enable-sjlj"
         export NIX_LDFLAGS="''${NIX_LDFLAGS-} ${wasmSjlj}/lib/wasm_sjlj.o"
@@ -232,6 +246,17 @@ in
         test -f config.sh || { echo "ERROR: perl config.sh missing after configure" >&2; exit 1; }
         grep -q "^d_sigsetjmp='undef'" config.sh \
           || { echo "ERROR: perl d_sigsetjmp must be undef for wasm SjLj lowering" >&2; exit 1; }
+      '' + final.lib.optionalString isWasmCross ''
+        grep -q "^d_perl_lc_all_uses_name_value_pairs='undef'" config.sh \
+          || { echo "ERROR: perl d_perl_lc_all_uses_name_value_pairs must be undef on musl" >&2; exit 1; }
+        grep -q "^d_perl_lc_all_separator='define'" config.sh \
+          || { echo "ERROR: perl d_perl_lc_all_separator must be define on musl" >&2; exit 1; }
+        grep -Fq "perl_lc_all_separator='\";\"'" config.sh \
+          || { echo "ERROR: perl perl_lc_all_separator must be \";\" on musl" >&2; exit 1; }
+        grep -q "^d_perl_lc_all_category_positions_init='define'" config.sh \
+          || { echo "ERROR: perl d_perl_lc_all_category_positions_init must be define on musl" >&2; exit 1; }
+        grep -q "^perl_lc_all_category_positions_init='{0,1,2,3,4,5}'" config.sh \
+          || { echo "ERROR: perl perl_lc_all_category_positions_init must be {0,1,2,3,4,5} on musl" >&2; exit 1; }
       '';
       env = (o.env or { }) // {
         NIX_CFLAGS_COMPILE =
