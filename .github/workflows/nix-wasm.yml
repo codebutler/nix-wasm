@@ -177,6 +177,30 @@ jobs:
       - name: Evaluate native wasm derivation
         run: nix eval --raw '.#checks.x86_64-linux.wasm-native-eval.drvPath'
 
+  # #93 Phase 1: pure-Nix evaluation tests for the sixos-style infuse combinator,
+  # services-as-derivations composition, and MMU vs NOMMU profile parity.
+  userspace-infuse-eval:
+    name: userspace infuse eval tests
+    needs: changes
+    if: ${{ needs.changes.outputs.nix == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-26.05
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            system = x86_64-linux
+            extra-platforms = x86_64-linux
+
+      - name: Run pure-Nix infuse & service-derivation eval checks
+        run: |
+          out=$(nix build --no-link --print-out-paths '.#checks.x86_64-linux.userspace-infuse-eval')
+          cat "$out"
+
   # Compile the new desktop programs independently of the image build. The
   # stock runner can substitute the existing x86_64 cross toolchain from
   # Cachix, so this gate remains useful when the dedicated build runner queues.

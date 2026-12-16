@@ -78,7 +78,7 @@ pkgs.runCommand "wasm-system" {
   passthru.bootMode = bootMode;
 } ''
   mkdir -p $out $out/boot
-  # Real /etc = module-generated etc + our static passwd/group + profile inittab.
+  # Real /etc = service-generated etc + static passwd/group + composed inittab.
   # Preserve the store symlinks inside etc (resolved in-guest, /nix mounted).
   cp -a ${etc}/etc $out/etc
   chmod -R u+w $out/etc
