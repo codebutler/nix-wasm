@@ -117,19 +117,7 @@ pkgs.writeText "init" ''
   STAMP=/.yore-linux-installed
   mkdir -p /nix /mnt/nix-ro /mnt/state
 
-  mount_seed_overlay() {
-    # Legacy / recovery: squashfs lower + ramfs upper (ephemeral). Used when no
-    # state disk is attached, or install failed. NOT the persistence path.
-    mkdir -p /run/nix-upper /run/nix-work
-    if mount -t squashfs -o ro /dev/vda /mnt/nix-ro 2>/dev/null; then
-      mount -t overlay overlay \
-        -o lowerdir=/mnt/nix-ro,upperdir=/run/nix-upper,workdir=/run/nix-work /nix \
-        || { echo "yore: /nix overlay failed; falling back to ramfs /nix"; mkdir -p /nix/store; }
-    else
-      echo "yore: served store not mounted; booting empty ramfs /nix"
-      mkdir -p /nix/store
-    fi
-  }
+  ${builtins.readFile ./yore-seed-overlay.sh}
 
   if [ -b /dev/vdb ]; then
     # /sys/block/vdb/size is capacity in 512-byte sectors. The host attaches a
@@ -345,6 +333,7 @@ pkgs.writeText "init" ''
   esac
   if [ -n "$sys" ] && [ -e "$sys/init" ]; then
     sh "$sys/activate" "$sys"
+    yore_register_seed_closure "$sys"
 
     # Promote the autoconf-capable forkshell ash to /bin/sh (the initramfs bakes
     # busybox hush there). This is a NOMMU-only accommodation, not a hush

@@ -614,7 +614,11 @@ void start_thread(struct pt_regs *regs, unsigned long stack_pointer)'
       `# MAX_ORDER=16, both need enough physical RAM to leave a 256MB buddy region` \
       `# after boot + squashfs load. 0x7FFF is the shared boot-verified safe maximum.` \
       --set-val CONFIG_BOOT_MEM_PAGES 0x7FFF \
-      --enable CONFIG_SHMEM --enable CONFIG_TMPFS --enable CONFIG_OVERLAY_FS \
+      `# CONFIG_TMPFS_XATTR defaults to n in Linux fs/Kconfig. Without it, tmpfs` \
+      `# has no xattr handlers, so overlayfs over a tmpfs upperdir falls back to` \
+      `# noxattr=true and returns -EIO from ovl_clear_empty()->ovl_set_opaque()` \
+      `# whenever a non-empty lowerdir directory is unlinked or replaced.` \
+      --enable CONFIG_SHMEM --enable CONFIG_TMPFS --enable CONFIG_TMPFS_XATTR --enable CONFIG_OVERLAY_FS \
       `# Squashfs/virtio-blk spike (#43 Task 1): block layer + virtio-blk driver +` \
       `# squashfs filesystem (with ZSTD decompression). CONFIG_BLOCK is the gate for` \
       `# CONFIG_VIRTIO_BLK (drivers/block/Kconfig is wrapped in 'if BLOCK'), so both` \
@@ -737,6 +741,10 @@ void start_thread(struct pt_regs *regs, unsigned long stack_pointer)'
     ${pkgs.lib.optionalString mmu ''
       grep -qE "^CONFIG_MMU=y" build/.config \
         || { echo "ERROR: CONFIG_MMU did not stick" >&2; exit 1; }
+      grep -qE "^CONFIG_TMPFS=y" build/.config \
+        || { echo "ERROR: CONFIG_TMPFS did not stick" >&2; exit 1; }
+      grep -qE "^CONFIG_TMPFS_XATTR=y" build/.config \
+        || { echo "ERROR: CONFIG_TMPFS_XATTR did not stick (required for tmpfs-backed overlayfs upperdir)" >&2; exit 1; }
     ''}
 
     ${pkgs.lib.optionalString debugNommu ''
