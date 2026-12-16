@@ -38,10 +38,53 @@ let
   # set these tools must be real guest packages and buildPackages == final.
   whenWasmCross = f: p: if isWasmCross then f p else p;
 
+  # Shared WebAssembly setjmp/longjmp runtime object for C packages whose
+  # normal control flow calls longjmp() (GNU Bash, Perl). musl-wasm's
+  # longjmp.S is `call abort` (SIGABRT), so compiling these packages with
+  # `-mllvm -wasm-enable-sjlj` and linking this module-local `__c_longjmp`
+  # runtime (same ABI as userspace/ash-wasm-sjlj.c) lowers setjmp/longjmp to
+  # native Wasm exception handling without touching musl. Read via
+  # builtins.readFile + writeText so host flake and in-guest
+  # wasm-nixpkgs-channel compute identical content-addressed store paths.
+  wasmSjljSrc = final.buildPackages.writeText "wasm-sjlj.c"
+    (builtins.readFile ./userspace/ash-wasm-sjlj.c);
+  wasmSjlj = final.stdenv.mkDerivation {
+    name = "wasm-sjlj-runtime";
+    dontUnpack = true;
+    dontFixup = true;
+    buildPhase = ''
+      $CC -O2 -mllvm -wasm-enable-sjlj -c ${wasmSjljSrc} -o wasm_sjlj.o
+    '';
+    installPhase = ''
+      mkdir -p $out/lib
+      cp wasm_sjlj.o $out/lib/
+    '';
+  };
+
   patchBashMain = p: p.overrideAttrs (o: {
     patches = (o.patches or [ ]) ++ [
       ./patches/bash/0001-main-wasm-abi.patch
     ];
+    # GNU Bash uses sigsetjmp/siglongjmp for exit/return/break/continue and
+    # subshell unwinding (jump_to_top_level). LLVM's `-mllvm -wasm-enable-sjlj`
+    # only lowers setjmp/longjmp (not sigsetjmp/siglongjmp), while musl-wasm's
+    # longjmp.S is `call abort` (SIGABRT). Force POSIX sigsetjmp off so
+    # include/posixjmp.h routes all sh_longjmp/setjmp_* calls through
+    # LLVM-lowered setjmp/longjmp.
+    configureFlags = (o.configureFlags or [ ]) ++ [
+      "bash_cv_func_sigsetjmp=missing"
+    ];
+    preConfigure = (o.preConfigure or "") + ''
+      export NIX_CFLAGS_COMPILE="''${NIX_CFLAGS_COMPILE-} -mllvm -wasm-enable-sjlj"
+      export NIX_LDFLAGS="''${NIX_LDFLAGS-} ${wasmSjlj}/lib/wasm_sjlj.o"
+    '';
+    postConfigure = (o.postConfigure or "") + ''
+      test -f config.h || { echo "ERROR: bash config.h missing after configure" >&2; exit 1; }
+      if grep -q '^#define HAVE_POSIX_SIGSETJMP' config.h; then
+        echo "ERROR: HAVE_POSIX_SIGSETJMP must be unset for wasm SjLj lowering" >&2
+        exit 1
+      fi
+    '';
   });
 
   # gobject/GTK fpcast-emu seam; its `hook` rides gtk3's propagation (below).
@@ -175,8 +218,21 @@ in
       patches = (o.patches or [ ])
         ++ [ ./patches/perl/0002-static-re-top-symbols.patch ]
         ++ final.lib.optional isWasmCross ./patches/perl/0001-perl-cross-wasm-sizeof.patch;
+      # Perl uses Sigsetjmp/Siglongjmp (cop.h) for eval/die/exit/require.
+      # Disable POSIX sigsetjmp (-Ud_sigsetjmp) so it falls back to
+      # setjmp/longjmp lowered by LLVM `-mllvm -wasm-enable-sjlj`.
       configureFlags = (o.configureFlags or [ ])
+        ++ [ "-Ud_sigsetjmp" ]
         ++ final.lib.optional isWasmCross "-Dbyteorder=1234";
+      preConfigure = (o.preConfigure or "") + ''
+        export NIX_CFLAGS_COMPILE="''${NIX_CFLAGS_COMPILE-} -mllvm -wasm-enable-sjlj"
+        export NIX_LDFLAGS="''${NIX_LDFLAGS-} ${wasmSjlj}/lib/wasm_sjlj.o"
+      '';
+      postConfigure = (o.postConfigure or "") + ''
+        test -f config.sh || { echo "ERROR: perl config.sh missing after configure" >&2; exit 1; }
+        grep -q "^d_sigsetjmp='undef'" config.sh \
+          || { echo "ERROR: perl d_sigsetjmp must be undef for wasm SjLj lowering" >&2; exit 1; }
+      '';
       env = (o.env or { }) // {
         NIX_CFLAGS_COMPILE =
           (o.env.NIX_CFLAGS_COMPILE or "") + " -DNO_ENV_ARRAY_IN_MAIN";

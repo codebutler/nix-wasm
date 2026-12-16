@@ -85,8 +85,90 @@ let
           };
         in guest;
       seeded = builtins.mapAttrs (_: unsplice) seedPackages;
+      seededBusybox = unsplice bootstrapBusybox;
+      # nixpkgs' stock versionCheckHook depends on GNU coreutils (pulling an
+      # in-guest rebuild of m4 + xz + gmp + coreutils-9.11) and invokes
+      # GNU-only `env --chdir=/ --argv0=... --ignore-environment`. Keep the
+      # real installCheck verification running in-guest using BusyBox's POSIX
+      # `env -i` + `cd /`.
+      nativeVersionCheckHook = final.makeSetupHook {
+        name = "version-check-hook";
+        substitutions = {
+          storeDir = builtins.storeDir;
+          envCommand = "${seededBusybox}/bin/env";
+        };
+      } (final.writeText "version-check-hook.sh" ''
+        _handleCmdOutput() {
+          local command=("$1" "$2")
+          local versionOutput
+          local envArgs=()
+          if [[ "$3" != "*" ]]; then
+            envArgs+=("-i")
+            for var in $3; do
+              envArgs+=("$var=''${!var}")
+            done
+          fi
+          versionOutput="$(
+            cd / && @envCommand@ "''${envArgs[@]}" "''${command[@]}" 2>&1 \
+              | sed -e 's|@storeDir@/[^/ ]*/|{{storeDir}}/|g' \
+              || true
+          )"
+          if [[ "$versionOutput" =~ "$version" ]]; then
+            echoPrefix="Successfully managed to"
+          else
+            echoPrefix="Did not"
+          fi
+          echo "$echoPrefix"
+          echo "$echoPrefix" find version "$version" in the output of the command "''${command[@]}" >&2
+          echo "$versionOutput" >&2
+        }
+        versionCheckHook() {
+          runHook preVersionCheck
+          echo Executing versionCheckPhase
+          : "''${versionCheckKeepEnvironment:=}"
+          local cmdProgram cmdArg echoPrefix
+          if [[ -n "''${versionCheckProgram-}" ]]; then
+            cmdProgram="$versionCheckProgram"
+          elif [[ -n "''${NIX_MAIN_PROGRAM-}" ]]; then
+            cmdProgram="''${!outputBin}/bin/''${NIX_MAIN_PROGRAM}"
+          elif [[ -n "''${pname-}" ]]; then
+            cmdProgram="''${!outputBin}/bin/''${pname}"
+          else
+            echo "versionCheckHook: cannot determine program to check" >&2
+            exit 2
+          fi
+          if [[ ! -x "$cmdProgram" ]]; then
+            echo "versionCheckHook: $cmdProgram was not found, or is not an executable" >&2
+            exit 2
+          fi
+          if [[ -z "''${versionCheckProgramArg-}" ]]; then
+            for cmdArg in "--version" "--help"; do
+              echoPrefix="$(_handleCmdOutput "$cmdProgram" "$cmdArg" "$versionCheckKeepEnvironment")"
+              if [[ "$echoPrefix" == "Successfully managed to" ]]; then
+                break
+              fi
+            done
+          else
+            cmdArg="$versionCheckProgramArg"
+            echoPrefix="$(_handleCmdOutput "$cmdProgram" "$cmdArg" "$versionCheckKeepEnvironment")"
+          fi
+          if [[ "$echoPrefix" == "Did not" ]]; then
+            exit 2
+          fi
+          runHook postVersionCheck
+          echo Finished versionCheckPhase
+        }
+        if [[ -z "''${dontVersionCheck-}" ]]; then
+          echo "Using versionCheckHook"
+          preInstallCheckHooks+=(versionCheckHook)
+        fi
+      '');
     in
-    seeded
+    {
+      coreutils = seededBusybox;
+      versionCheckHook = nativeVersionCheckHook;
+    }
+    // seeded
     // (if seeded ? perl then {
       # wget takes perlPackages.perl rather than the top-level perl argument.
       perlPackages = _prev.perlPackages // { perl = seeded.perl; };

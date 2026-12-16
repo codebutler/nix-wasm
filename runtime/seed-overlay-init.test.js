@@ -156,5 +156,21 @@ exit 0
 
     const seedRootText = readFileSync(seedRootNix, "utf8");
     expect(seedRootText).toContain("cp ${closure}/registration $out/nix/var/nix/seed-registration");
+
+    const depsOverlayText = readFileSync(join(repo, "deps-overlay.nix"), "utf8");
+    expect(depsOverlayText).toContain("bash_cv_func_sigsetjmp=missing");
+    expect(depsOverlayText).toContain("-Ud_sigsetjmp");
+    expect(depsOverlayText).toContain("-mllvm -wasm-enable-sjlj");
+
+    const forkStdenvText = readFileSync(join(repo, "toolchain/wasm-fork-stdenv.nix"), "utf8");
+    expect(forkStdenvText).toContain("--enable-exception-handling");
+
+    const wasmNativeText = readFileSync(join(repo, "userspace/wasm-native.nix"), "utf8");
+    expect(wasmNativeText).toContain("coreutils = seededBusybox;");
+    expect(wasmNativeText).toContain("versionCheckHook = nativeVersionCheckHook;");
+
+    const e2eText = readFileSync(join(repo, "runtime/demo/node/native-nixpkgs-e2e.mjs"), "utf8");
+    expect(e2eText).toContain("let p = import /root/.nix-defexpr/nixpkgs; in");
+    expect(e2eText).not.toContain("import /root/.nix-defexpr/nixpkgs {}");
   });
 });
