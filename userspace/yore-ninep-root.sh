@@ -105,8 +105,8 @@ yore_seed_ninep_root() {
         ln -sf busybox "$_newroot/bin/$_name"
       fi
     done
-    [ -e "$_newroot/bin/sh" ] || ln -sf busybox "$_newroot/bin/sh"
-    [ -e "$_newroot/sbin/init" ] || ln -sf ../bin/busybox "$_newroot/sbin/init"
+    [ -e "$_newroot/bin/sh" ] || [ -L "$_newroot/bin/sh" ] || ln -sf busybox "$_newroot/bin/sh"
+    [ -e "$_newroot/sbin/init" ] || [ -L "$_newroot/sbin/init" ] || ln -sf ../bin/busybox "$_newroot/sbin/init"
   fi
 
   for _tool in sommelier ninepd yorectl seed-cache-release; do
@@ -176,7 +176,7 @@ case "\$_sys" in
   *) _sys=\$(readlink "\$_r/nix/var/nix/profiles/\$_sys" 2>/dev/null || true) ;;
 esac
 
-if [ -n "\$_sys" ] && [ -e "\$_r\$_sys/init" ]; then
+if [ -n "\$_sys" ] && { [ -e "\$_r\$_sys/init" ] || { [ -n "\$_r" ] && [ -L "\$_r\$_sys/init" ]; }; }; then
   sh "\$_r\$_sys/activate" "\$_sys"
 
   _seed_reg="\$_r/nix/var/nix/seed-registration"
@@ -314,12 +314,16 @@ yore_try_ninep_root() {
   fi
 
   # If the host specified yore.system=/nix/store/... and no system profile
-  # exists yet, stat its /init (triggering lazy NAR materialization on nixstore)
-  # and wire generation 1.
-  if [ -n "$CMD_YORE_SYSTEM" ] && [ ! -e "$_newroot/nix/var/nix/profiles/system" ]; then
+  # exists yet, stat/lstat its /init (triggering lazy NAR materialization on
+  # nixstore) and wire generation 1. Use -L in addition to -e because before
+  # switch_root, absolute symlinks into /nix/store/... (mounted at
+  # $_newroot/nix/store, not /nix/store) appear dangling.
+  if [ -n "$CMD_YORE_SYSTEM" ] \
+     && [ ! -e "$_newroot/nix/var/nix/profiles/system" ] \
+     && [ ! -L "$_newroot/nix/var/nix/profiles/system" ]; then
     case "$CMD_YORE_SYSTEM" in
       /nix/store/*)
-        if [ -e "$_newroot$CMD_YORE_SYSTEM/init" ]; then
+        if [ -e "$_newroot$CMD_YORE_SYSTEM/init" ] || [ -L "$_newroot$CMD_YORE_SYSTEM/init" ]; then
           ln -sfn "$CMD_YORE_SYSTEM" "$_newroot/nix/var/nix/profiles/system-1-link"
           ln -sfn system-1-link "$_newroot/nix/var/nix/profiles/system"
           echo "yore: selected 9p system profile $CMD_YORE_SYSTEM"
@@ -354,10 +358,10 @@ yore_try_ninep_root() {
 
   # Ensure standard procfs-backed /dev/fd aliases exist in the new root's /dev.
   if [ -d "$_newroot/dev" ]; then
-    [ -e "$_newroot/dev/fd" ] || ln -snf /proc/self/fd "$_newroot/dev/fd" 2>/dev/null || true
-    [ -e "$_newroot/dev/stdin" ] || ln -snf /proc/self/fd/0 "$_newroot/dev/stdin" 2>/dev/null || true
-    [ -e "$_newroot/dev/stdout" ] || ln -snf /proc/self/fd/1 "$_newroot/dev/stdout" 2>/dev/null || true
-    [ -e "$_newroot/dev/stderr" ] || ln -snf /proc/self/fd/2 "$_newroot/dev/stderr" 2>/dev/null || true
+    [ -e "$_newroot/dev/fd" ] || [ -L "$_newroot/dev/fd" ] || ln -snf /proc/self/fd "$_newroot/dev/fd" 2>/dev/null || true
+    [ -e "$_newroot/dev/stdin" ] || [ -L "$_newroot/dev/stdin" ] || ln -snf /proc/self/fd/0 "$_newroot/dev/stdin" 2>/dev/null || true
+    [ -e "$_newroot/dev/stdout" ] || [ -L "$_newroot/dev/stdout" ] || ln -snf /proc/self/fd/1 "$_newroot/dev/stdout" 2>/dev/null || true
+    [ -e "$_newroot/dev/stderr" ] || [ -L "$_newroot/dev/stderr" ] || ln -snf /proc/self/fd/2 "$_newroot/dev/stderr" 2>/dev/null || true
   fi
 
   yore_write_stage2 "$_newroot" "$_root_tag"

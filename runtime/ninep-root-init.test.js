@@ -300,6 +300,46 @@ exit 0
     expect(readFileSync(execLog, "utf8")).toContain(`exec ${sysStorePath}/init`);
   });
 
+  test("yore.system accepts an absolute /nix/store/... symlink for init before switch_root", () => {
+    const sysStorePath = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-wasm-system";
+    const initTarget = "/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-wasm-init/bin/init";
+    const sysRealDir = join(newroot, sysStorePath);
+    mkdirSync(sysRealDir, { recursive: true });
+    // Before switch_root, /nix/store is mounted at $NEWROOT/nix/store, so an
+    // absolute symlink into /nix/store/... is dangling on the pre-switch_root view.
+    symlinkSync(initTarget, join(sysRealDir, "init"));
+    writeFileSync(join(sysRealDir, "activate"), "#!/bin/sh\nexit 0\n");
+
+    const res = runNinepBootstrap(
+      `root=linuxroot rootfstype=9p yore.root=9p yore.system=${sysStorePath}`,
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(`selected 9p system profile ${sysStorePath}`);
+    expect(readlinkSync(join(newroot, "nix/var/nix/profiles/system"))).toBe("system-1-link");
+    expect(readlinkSync(join(newroot, "nix/var/nix/profiles/system-1-link"))).toBe(sysStorePath);
+
+    const st2 = runStage2();
+    expect(st2.status, st2.stderr).toBe(0);
+    expect(readFileSync(execLog, "utf8")).toContain(`exec ${sysStorePath}/init`);
+  });
+
+  test("yore.system does not overwrite an existing dangling-before-switch_root system profile", () => {
+    const existingSys = "/nix/store/11111111111111111111111111111111-existing-system";
+    const cmdlineSys = "/nix/store/22222222222222222222222222222222-cmdline-system";
+    mkdirSync(join(newroot, "nix/var/nix/profiles"), { recursive: true });
+    mkdirSync(join(newroot, cmdlineSys), { recursive: true });
+    symlinkSync("/nix/store/zzzz-init/bin/init", join(newroot, cmdlineSys, "init"));
+    symlinkSync(existingSys, join(newroot, "nix/var/nix/profiles/system-2-link"));
+    symlinkSync("system-2-link", join(newroot, "nix/var/nix/profiles/system"));
+
+    const res = runNinepBootstrap(
+      `root=linuxroot rootfstype=9p yore.root=9p yore.system=${cmdlineSys}`,
+    );
+    expect(res.status, res.stderr).toBe(0);
+    expect(readlinkSync(join(newroot, "nix/var/nix/profiles/system"))).toBe("system-2-link");
+    expect(readlinkSync(join(newroot, "nix/var/nix/profiles/system-2-link"))).toBe(existingSys);
+  });
+
   test("nixstore mount falls back to explicit aname= when unanchored mount fails", () => {
     const res = runNinepBootstrap(
       "root=linuxroot rootfstype=9p yore.nixstore=nixstore yore.nixstore_aname=/nix/store/wasm32-linux",
