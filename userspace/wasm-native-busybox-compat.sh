@@ -143,8 +143,9 @@ _wasmNativeInstallBusyboxHooks() {
   updateSourceDateEpoch() {
     local path="$1"
     [[ $path == -* ]] && path="./$path"
+    local ref="${NIX_BUILD_TOP:-/tmp}/.."
     local time
-    time="$(find "$path" -type f -not -newer "$NIX_BUILD_TOP/.." -exec stat -c '%Y' {} + 2>/dev/null | sort -n | tail -n 1)"
+    time="$(find "$path" -type f '!' -newer "$ref" -exec stat -c '%Y' {} + | sort -n | tail -n 1)"
     if [ -n "$time" ] && [ "$time" -gt "${SOURCE_DATE_EPOCH:-0}" ]; then
       echo "setting SOURCE_DATE_EPOCH to timestamp $time"
       export SOURCE_DATE_EPOCH="$time"
@@ -183,7 +184,7 @@ _wasmNativeInstallBusyboxHooks() {
           exit 1
         fi
       fi
-    done < <(find "$dir" -type f -not -path '*/.build-id/*' -print0)
+    done < <(find "$dir" -type f '!' -path '*/.build-id/*' -print0)
   }
 }
 

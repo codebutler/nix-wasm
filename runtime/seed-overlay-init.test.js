@@ -292,15 +292,38 @@ exit 0
   });
 
   test("postHook installs BusyBox-safe updateSourceDateEpoch, compressManPages, and auditTmpdir", () => {
+    const compatText = readFileSync(compatScript, "utf8");
+    // BusyBox find supports POSIX `!`, not GNU `-not`.
+    expect(compatText).not.toContain(" -not ");
+
+    // Stub stat to return a deterministic epoch timestamp so updateSourceDateEpoch
+    // is tested end-to-end under nixpkgs' exact `set -euo pipefail` mode.
+    writeFileSync(
+      join(binDir, "stat"),
+      `#!/bin/sh
+printf '1700000123\n'
+exit 0
+`,
+    );
+    chmodSync(join(binDir, "stat"), 0o755);
+
     const res = runCompat(`
+      set -euo pipefail
       eval "$postHook"
       declare -F updateSourceDateEpoch compressManPages auditTmpdir >/dev/null
-      mkdir -p "${tmp}/pkg/bin"
+      mkdir -p "${tmp}/build/src" "${tmp}/pkg/bin"
+      printf 'hi\n' > "${tmp}/build/src/a.c"
+      command touch -t 202001010000 "${tmp}/build/src/a.c"
+      SOURCE_DATE_EPOCH=315532800
+      NIX_BUILD_TOP="${tmp}/build"
+      updateSourceDateEpoch "${tmp}/build/src"
+      echo "EPOCH=$SOURCE_DATE_EPOCH"
       printf '#!/bin/sh\necho ok\n' > "${tmp}/pkg/bin/tool"
       isScript() { [ -f "$1" ]; }
       TMPDIR="${tmp}/build-tmp" auditTmpdir "${tmp}/pkg"
     `);
     expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("EPOCH=1700000123");
     expect(res.stdout).toContain("checking for references to");
   });
 });
